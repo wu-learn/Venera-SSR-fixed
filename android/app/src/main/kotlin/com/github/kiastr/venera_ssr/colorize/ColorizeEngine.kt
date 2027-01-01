@@ -307,8 +307,9 @@ class ColorizeEngine {
         val grayU8 = Mat()
         Imgproc.cvtColor(originalBgr, grayU8, Imgproc.COLOR_BGR2GRAY)
 
-        // 参考实现：长边缩到 longSide，INTER_AREA，右侧/下侧补白到 32 的倍数
-        val longSide = 384
+        // 参考实现：长边缩到 longSide，INTER_AREA，右侧/下侧补白到 32 的倍数。
+        // 576 比 384 细节明显更连贯（官方也给了 576 档），代价约 2x 推理时间。
+        val longSide = 576
         val scale = longSide.toDouble() / maxOf(w, h).toDouble()
         val contentW = maxOf(1, Math.round(w * scale).toInt())
         val contentH = maxOf(1, Math.round(h * scale).toInt())
@@ -348,16 +349,36 @@ class ColorizeEngine {
         tensor.close()
         results.close()
 
-        // 裁掉 padding -> 内容区 RGB ∈ [-1,1]
+        // 裁掉 padding -> 内容区
         val rgbContent = Mat(rgbPadded, Rect(0, 0, contentW, contentH))
         rgbPadded.release()
-        // (rgb*0.5+0.5) -> [0,1] float；再转 uint8（cvRound + 饱和截断）
+        // 模型输出值域自适应：lookx2 int8 版输出 ∈[-1,1]；fp16/fp32 导出输出 ∈[0,1]。
+        // 按实际 min/max 判断，避免换权重后整页发灰或过曝。
+        // 注意 Core.minMaxLoc 只接受单通道 Mat，需先 split 再逐通道取极值。
+        val mmSplit = ArrayList<Mat>()
+        Core.split(rgbContent, mmSplit)
+        var outMin = Double.MAX_VALUE
+        var outMax = -Double.MAX_VALUE
+        for (chMat in mmSplit) {
+            val mm = Core.minMaxLoc(chMat)
+            if (mm.minVal < outMin) outMin = mm.minVal
+            if (mm.maxVal > outMax) outMax = mm.maxVal
+        }
+        mmSplit.forEach { it.release() }
+        val isM11 = outMin < -0.05 || outMax > 1.05
         val rgb01 = Mat()
-        Core.add(rgbContent, Scalar(1.0, 1.0, 1.0), rgb01)
-        rgbContent.release()
-        // 注意：多通道 Mat 必须用「每通道都给值」的 Scalar。OpenCV 的 Scalar(0.5) 只有第 0 通道是 0.5，
-        // 其余通道是 0，Core.multiply 会把 G/B 直接乘成 0（表现为整页只剩蓝色通道）。
-        Core.multiply(rgb01, Scalar(0.5, 0.5, 0.5), rgb01)
+        if (isM11) {
+            Core.add(rgbContent, Scalar(1.0, 1.0, 1.0), rgb01)
+            rgbContent.release()
+            // 注意：多通道 Mat 必须用「每通道都给值」的 Scalar。OpenCV 的 Scalar(0.5) 只有第 0 通道是 0.5，
+            // 其余通道是 0，Core.multiply 会把 G/B 直接乘成 0（表现为整页只剩蓝色通道）。
+            Core.multiply(rgb01, Scalar(0.5, 0.5, 0.5), rgb01)
+        } else {
+            rgbContent.copyTo(rgb01)
+            rgbContent.release()
+            Core.min(rgb01, Scalar(1.0, 1.0, 1.0), rgb01)
+            Core.max(rgb01, Scalar(0.0, 0.0, 0.0), rgb01)
+        }
         val predLowU8 = Mat()
         rgb01.convertTo(predLowU8, CvType.CV_8UC3, 255.0)
         rgb01.release()
@@ -431,19 +452,59 @@ class ColorizeEngine {
             resultF = blended
         }
 
+        // ---- 后处理：压制模型固有的整页偏黄/过饱和 ----
+        // 1) 纸白中性化：在“纸张白”像素上统计 Lab a*/b* 的平均偏移并减掉（漫画模型天生给整页偏暖，
+        //    纸张白应当是中性灰，否则观感就是“黄黄的”）；
+        // 2) 色度压缩：把 a*/b* 乘 0.82，降低高饱和脏色（绿皮、荧光发）。
+        // 注意：必须用 float 版 Lab（L∈[0,100], a/b∈[-127,127]），与 uint8 版 Lab 的 128 偏移不同。
+        val postLab = Mat()
+        Imgproc.cvtColor(resultF, postLab, Imgproc.COLOR_RGB2Lab) // float RGB -> float Lab
+        val planesLab = ArrayList<Mat>()
+        Core.split(postLab, planesLab)
+        postLab.release()
+        val lCh = planesLab[0]
+        val aCh = planesLab[1]
+        val bCh = planesLab[2]
+        // 纸白判定：原图灰度 > 0.92 的像素
+        val paperMask = Mat()
+        val grayFPost = Mat()
+        grayU8.convertTo(grayFPost, CvType.CV_32F, 1.0 / 255.0)
+        Core.compare(grayFPost, Scalar(0.92), paperMask, Core.CMP_GT)
+        grayFPost.release()
+        val paperCount = Core.countNonZero(paperMask)
+        if (paperCount > 100) {
+            val meanA = Core.mean(aCh, paperMask)
+            val meanB = Core.mean(bCh, paperMask)
+            // aCh/bCh 是单通道 float Mat，单值 Scalar 合法
+            Core.subtract(aCh, Scalar(meanA.`val`[0] * 0.9), aCh)
+            Core.subtract(bCh, Scalar(meanB.`val`[0] * 0.9), bCh)
+        }
+        paperMask.release()
+        // 色度压缩（保持 L 不变，线条/明暗不受影响）
+        Core.multiply(aCh, Scalar(0.82), aCh)
+        Core.multiply(bCh, Scalar(0.82), bCh)
+        val postLabOut = Mat()
+        Core.merge(planesLab, postLabOut)
+        lCh.release(); aCh.release(); bCh.release()
+        val postRgb = Mat()
+        Imgproc.cvtColor(postLabOut, postRgb, Imgproc.COLOR_Lab2RGB)
+        postLabOut.release()
+        Core.min(postRgb, Scalar(1.0, 1.0, 1.0), postRgb)
+        Core.max(postRgb, Scalar(0.0, 0.0, 0.0), postRgb)
+
         // float RGB [0,1] (模型输出就是 RGB 顺序) -> BGR 再交给 bgrMatToBitmap（其内部做 BGR2RGBA）。
         // 不做这一步会红蓝互换：整页偏青蓝。
         val outU8 = Mat()
-        resultF.convertTo(outU8, CvType.CV_8UC3, 255.0)
-        resultF.release()
+        postRgb.convertTo(outU8, CvType.CV_8UC3, 255.0)
+        postRgb.release()
+        grayU8.release()
+        originalBgr.release()
         val outBgrU8 = Mat()
         Imgproc.cvtColor(outU8, outBgrU8, Imgproc.COLOR_RGB2BGR)
         outU8.release()
 
         val outBitmap = ImageUtils.bgrMatToBitmap(outBgrU8)
         outBgrU8.release()
-        grayU8.release()
-        originalBgr.release()
         return outBitmap
     }
 
