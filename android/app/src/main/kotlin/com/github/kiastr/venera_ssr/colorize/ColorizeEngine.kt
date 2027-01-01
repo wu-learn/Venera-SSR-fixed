@@ -474,8 +474,10 @@ class ColorizeEngine {
         //    这一步把高饱和脏色（绿皮/荧光发/染绿的瓷砖）拉回来，同时保留低饱和的正常肤色；
         //    只用线性缩放不够——探针误差从 28.5 降到 12.5 主要靠这一条。
         // 注意：必须用 float 版 Lab（L∈[0,100], a/b∈[-127,127]），与 uint8 版 Lab 的 128 偏移不同。
-        val POST_CHROMA_LIMIT = 18.0f
-        val POST_CHROMA_SAT = 0.9f
+        // 拐点式彩度压缩参数：t=22（以下原样保留），lim=40（上限压缩）
+        // 之前全局 tanh(18) 把所有颜色压扁：中调 C 35→15，观感发灰发浅。
+        val POST_CHROMA_T = 22.0f
+        val POST_CHROMA_LIMIT = 40.0f
         val postLab = Mat()
         Imgproc.cvtColor(resultF, postLab, Imgproc.COLOR_RGB2Lab) // float RGB -> float Lab
         val planesLab = ArrayList<Mat>()
@@ -554,9 +556,8 @@ class ColorizeEngine {
             Core.subtract(bCh, Scalar(meanB.`val`[0]), bCh)
         }
         paperMask.release()
-        // tanh 软限幅：lim*tanh(x*sat/lim)，逐元素
-        softClampChroma(aCh, POST_CHROMA_SAT, POST_CHROMA_LIMIT)
-        softClampChroma(bCh, POST_CHROMA_SAT, POST_CHROMA_LIMIT)
+        // 拐点式彩度压缩：C<=POST_CHROMA_T 不动，C>t 才压到 lim（t=22, lim=40）
+        kneeCompressChroma(aCh, bCh, POST_CHROMA_T, POST_CHROMA_LIMIT)
 
         // ---- 封面轻引导（可选）----
         // 只做「轻微」调整：权重 0.15（原 0.35 太重），饱和度系数限制在 0.92~1.08。
@@ -599,22 +600,31 @@ class ColorizeEngine {
     }
 
     /**
-     * 对单通道 float Mat 做 tanh 软限幅：x <- lim * tanh(x * sat / lim)。
-     * 用来压缩模型输出的高饱和脏色，同时保留低饱和的正常色相（线性缩放会把正常肤色也压淡）。
+     * 对单通道 float Mat 做「拐点式」彩度压缩（a、b 两通道联合处理，先算 C=√(a²+b²)）：
+     *   C <= t          → 原样保留（正常肤色/衣物颜色不会被压淡）
+     *   C >  t          → t + (lim-t)·tanh((C-t)/(lim-t))，把过饱和的脏色平滑压回 lim 以内
+     * 之前用全局 lim·tanh(C·sat/lim) 会把所有颜色都压扁（中调 C 从 35 掉到 15，看着发灰发浅）。
      */
-    private fun softClampChroma(ch: Mat, sat: Float, lim: Float) {
-        val h = ch.height()
-        val w = ch.width()
+    private fun kneeCompressChroma(aCh: Mat, bCh: Mat, t: Float, lim: Float) {
+        val h = aCh.height()
+        val w = aCh.width()
         val n = h * w
-        val arr = FloatArray(n)
-        ch.get(0, 0, arr)
-        val k = sat / lim
+        val a = FloatArray(n)
+        val b = FloatArray(n)
+        aCh.get(0, 0, a)
+        bCh.get(0, 0, b)
+        val span = lim - t
         for (i in 0 until n) {
-            val x = arr[i] * k
-            // tanh: 用 (e^2x - 1)/(e^2x + 1)，避免对每个像素调 Math.tanh 的开销差异（Math.tanh 也可，保持精度）
-            arr[i] = (lim * Math.tanh(x.toDouble())).toFloat()
+            val c = kotlin.math.sqrt(a[i] * a[i] + b[i] * b[i])
+            if (c > 1e-4f && c > t) {
+                val cn = t + span * kotlin.math.tanh((c - t) / span)
+                val s = cn / c
+                a[i] *= s
+                b[i] *= s
+            }
         }
-        ch.put(0, 0, arr)
+        aCh.put(0, 0, a)
+        bCh.put(0, 0, b)
     }
 
     /**
