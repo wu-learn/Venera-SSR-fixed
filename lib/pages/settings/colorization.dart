@@ -262,6 +262,16 @@ class _ColorizationSettingsState extends State<ColorizationSettings> {
           max: 1.2,
           interval: 0.05,
         ).toSliver(),
+        _SwitchSetting(
+          title: "Follow Cover Style".tl,
+          subtitle: "Use each comic's cover to tune the overall color tone"
+              .tl,
+          settingKey: "colorizationFollowCover",
+          onChanged: () {
+            PaintingBinding.instance.imageCache.clear();
+            ComicImage.clear();
+          },
+        ).toSliver(),
         // 模型管理区域
         SliverToBoxAdapter(
           child: Padding(
