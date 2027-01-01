@@ -43,11 +43,15 @@ class ColorizationService {
   /// 模型文件路径（在应用首次启动时从 asset 拷贝到应用目录）
   String? _modelPath;
 
-  /// 正在处理的任务集合（避免重复处理同一图片）
-  final Set<String> _processingKeys = {};
+  /// 正在处理的图片 → 其 Future（single-flight：同一页的并发请求共享一次推理）
+  final Map<String, Future<Uint8List?>> _inFlight = {};
 
   /// 最大并发处理数
-  static const int _maxConcurrentTasks = 2;
+  static const int _maxConcurrentTasks = 3;
+
+  /// 缓存版本：改后处理算法（明暗修复/色度门控/tanh 限幅）时递增，
+  /// 让旧缓存失效，否则用户升级后仍读到旧算法的图。
+  static const String _cacheVersion = 'v6';
 
   /// 当前正在运行的任务数
   int _runningTasks = 0;
@@ -69,7 +73,10 @@ class ColorizationService {
     _activePalette = palette;
   }
 
-  /// 按漫画 id 获取（并缓存）封面调色板
+  /// 按漫画 id 获取（并缓存）封面调色板。
+  /// 返回 null 表示封面是黑白/灰阶（或取不到封面）——此时不传调色板，
+  /// 让模型自己按画面判断颜色（黑白封面不该被拿来当色偏参考）。
+  /// 内部缓存也存 null（表示"本作不能用封面引导"），避免每次翻页重试下载。
   Future<CoverPalette?> paletteForComic(String cid, String sourceKey) async {
     final key = '$cid@$sourceKey';
     if (_coverPalettes.containsKey(key)) return _coverPalettes[key];
@@ -78,12 +85,27 @@ class ColorizationService {
       final cover = await _loadCoverBytes(cid, sourceKey);
       if (cover != null) {
         p = CoverPaletteExtractor.fromBytes(cover);
+        // 黑白封面（无彩色像素 / 饱和度极低）→ 视为无可用调色板
+        if (p != null && !p.isValid) {
+          Log.info('Colorization',
+              'cover of $key is monochrome (frac=${p.chromaFrac.toStringAsFixed(3)} sat=${p.sat.toStringAsFixed(1)}), skip cover guidance');
+          p = null;
+        }
       }
     } catch (e) {
       Log.warning('Colorization', 'cover palette load failed ($key): $e');
     }
     _coverPalettes[key] = p;
     return p;
+  }
+
+  /// 后台预热封面调色板（不阻塞当前页上色/显示）：进入阅读时调一次，
+  /// 下一话页面到达时 palette 往往已经就绪，避免首屏等待封面下载。
+  void prefetchPalette(String cid, String sourceKey) {
+    final key = '$cid@$sourceKey';
+    if (_coverPalettes.containsKey(key)) return;
+    // 占位：业务上不需要等结果，只需触发一次异步加载并写入缓存
+    paletteForComic(cid, sourceKey).then((_) {}, onError: (_) {});
   }
 
   /// 读取封面字节：优先走 History 里的 cover 字段，再用 ImageDownloader 取。
@@ -306,7 +328,7 @@ class ColorizationService {
 
     // 生成唯一缓存键（包含模型类型 + 参数信息 + 调色板指纹，切换后缓存不串图）
     final fullKey =
-        '${modelType}_${cacheKey}_${intensity.toStringAsFixed(2)}$palKey';
+        '${_cacheVersion}_${modelType}_${cacheKey}_${intensity.toStringAsFixed(2)}$palKey';
 
     // 优先从缓存读取
     final cached = await _getFromCache(fullKey);
@@ -315,15 +337,15 @@ class ColorizationService {
       return cached;
     }
 
-    // 防止重复处理同一图片
-    if (_processingKeys.contains(fullKey)) {
-      Log.info('Colorization', 'already processing $cacheKey');
-      return null;
+    // 防止重复处理同一图片（single-flight）：同一张图已有任务在跑时，
+    // 后来者直接 await 同一 Future，拿同一份结果，而不是返回 null 或再跑一遍推理。
+    final inflight = _inFlight[fullKey];
+    if (inflight != null) {
+      Log.info('Colorization', 'already processing $cacheKey, joining');
+      return inflight;
     }
 
-    _processingKeys.add(fullKey);
-
-    return _enqueueTask(() async {
+    final future = _enqueueTask(() async {
       try {
         Log.info(
             'Colorization', 'processing image $cacheKey, intensity: $intensity, type: $modelType${palKey.isNotEmpty ? ', palette=$palKey' : ''}');
@@ -347,9 +369,11 @@ class ColorizationService {
         Log.error('Colorization', 'Colorization processing error: $e\n$s');
         return null;
       } finally {
-        _processingKeys.remove(fullKey);
+        _inFlight.remove(fullKey);
       }
     });
+    _inFlight[fullKey] = future;
+    return future;
   }
 
   /// 将任务加入队列并按序执行
