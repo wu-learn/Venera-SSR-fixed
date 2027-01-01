@@ -13,6 +13,7 @@ import 'package:venera/foundation/app.dart';
 import 'package:venera/utils/anime4k/anime4k_service.dart';
 import 'package:venera/utils/anime4k/anime4k_v4_service.dart';
 import 'package:venera/utils/colorization/colorization_service.dart';
+import 'package:venera/utils/colorization/cover_palette.dart';
 
 class ReaderImageProvider
     extends BaseImageProvider<image_provider.ReaderImageProvider> {
@@ -185,6 +186,16 @@ class ReaderImageProvider
       try {
         // 每次都按当前选中的变体重新解析路径（切换变体后旧路径指向旧模型文件）
         if (await ColorizationService.instance.checkModelAvailable()) {
+          // 封面调色板：开启「跟随封面风格」时用该漫画封面的主色相/饱和度引导上色
+          CoverPalette? palette;
+          if (appdata.settings['colorizationFollowCover'] == true) {
+            try {
+              palette = await ColorizationService.instance
+                  .paletteForComic(cid, sourceKey ?? "");
+            } catch (e) {
+              Log.warning('ReaderImage', 'cover palette failed: $e');
+            }
+          }
           final result = await ColorizationService.instance.processImage(
             imageBytes: bytes,
             cacheKey: key,
@@ -192,6 +203,7 @@ class ReaderImageProvider
                       cid, sourceKey ?? "", 'colorizationIntensity') as num?)
                   ?.toDouble() ??
                 1.0,
+            palette: palette,
           );
           if (result != null) {
             bytes = result;
