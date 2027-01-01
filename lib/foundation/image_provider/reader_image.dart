@@ -186,15 +186,15 @@ class ReaderImageProvider
       try {
         // 每次都按当前选中的变体重新解析路径（切换变体后旧路径指向旧模型文件）
         if (await ColorizationService.instance.checkModelAvailable()) {
-          // 封面调色板：开启「跟随封面风格」时用该漫画封面的主色相/饱和度引导上色
+          // 封面轻引导：调色板已在内存缓存里就直接用；没有就跳过（不在这条路径上等下载，
+          // 预取由 reader 进入时和后台 prefetchPalette 完成，避免每页等封面）。
+          // 黑白封面 paletteForComic 返回 null，模型会自己判断颜色。
           CoverPalette? palette;
-          if (appdata.settings['colorizationFollowCover'] == true) {
-            try {
-              palette = await ColorizationService.instance
-                  .paletteForComic(cid, sourceKey ?? "");
-            } catch (e) {
-              Log.warning('ReaderImage', 'cover palette failed: $e');
-            }
+          try {
+            palette = await ColorizationService.instance
+                .paletteForComic(cid, sourceKey ?? "");
+          } catch (e) {
+            Log.warning('ReaderImage', 'cover palette failed: $e');
           }
           final result = await ColorizationService.instance.processImage(
             imageBytes: bytes,
