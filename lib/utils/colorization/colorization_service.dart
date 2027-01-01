@@ -5,9 +5,15 @@ import 'dart:typed_data';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as path;
+import 'package:venera/foundation/comic_source/comic_source.dart';
+import 'package:venera/foundation/comic_type.dart';
+import 'package:venera/foundation/history.dart';
+import 'package:venera/foundation/local.dart';
 import 'package:venera/foundation/log.dart';
+import 'package:venera/network/images.dart';
 
 import 'colorization_processor.dart';
+import 'cover_palette.dart';
 
 /// 图像上色服务
 ///
@@ -48,6 +54,80 @@ class ColorizationService {
 
   /// 任务队列
   final List<Function> _taskQueue = [];
+
+  /// 每部漫画的封面调色板（cid → CoverPalette），内存缓存，避免重复下载/解码封面
+  final Map<String, CoverPalette?> _coverPalettes = {};
+
+  /// 最近一次用于上色的封面调色板；null 表示未发现可用封面或该风格未启用
+  CoverPalette? _activePalette;
+
+  /// 是否有封面调色板生效（供设置页状态显示）
+  bool get hasActivePalette => _activePalette != null;
+
+  /// 设置下一轮上色要使用的封面调色板（null = 不使用封面引导）
+  void setActivePalette(CoverPalette? palette) {
+    _activePalette = palette;
+  }
+
+  /// 按漫画 id 获取（并缓存）封面调色板
+  Future<CoverPalette?> paletteForComic(String cid, String sourceKey) async {
+    final key = '$cid@$sourceKey';
+    if (_coverPalettes.containsKey(key)) return _coverPalettes[key];
+    CoverPalette? p;
+    try {
+      final cover = await _loadCoverBytes(cid, sourceKey);
+      if (cover != null) {
+        p = CoverPaletteExtractor.fromBytes(cover);
+      }
+    } catch (e) {
+      Log.warning('Colorization', 'cover palette load failed ($key): $e');
+    }
+    _coverPalettes[key] = p;
+    return p;
+  }
+
+  /// 读取封面字节：优先走 History 里的 cover 字段，再用 ImageDownloader 取。
+  Future<Uint8List?> _loadCoverBytes(String cid, String sourceKey) async {
+    try {
+      final type = sourceKey == 'local'
+          ? ComicType.local
+          : ComicType.fromKey(sourceKey);
+      final history = HistoryManager().find(cid, type);
+      if (history != null && history.cover.contains('/')) {
+        await for (final p in ImageDownloader.loadThumbnail(
+          history.cover,
+          sourceKey,
+          cid,
+        )) {
+          if (p.imageBytes != null) return p.imageBytes;
+        }
+      }
+      // 本地漫画：直接读封面文件
+      if (sourceKey == 'local') {
+        final local = LocalManager().find(cid, type);
+        final f = local?.coverFile;
+        if (f != null && await f.exists()) return f.readAsBytes();
+        return null;
+      }
+      // 有 source 的：尝试 loadComicInfo 拿 cover 再下载
+      final src = ComicSource.find(sourceKey);
+      if (src?.loadComicInfo != null) {
+        final res = await src!.loadComicInfo!(cid);
+        if (!res.error) {
+          await for (final p in ImageDownloader.loadThumbnail(
+            res.data.cover,
+            sourceKey,
+            cid,
+          )) {
+            if (p.imageBytes != null) return p.imageBytes;
+          }
+        }
+      }
+    } catch (e) {
+      Log.warning('Colorization', 'loadCoverBytes failed: $e');
+    }
+    return null;
+  }
 
   /// 初始化缓存目录，不自动下载模型
   Future<void> init() async {
@@ -122,16 +202,24 @@ class ColorizationService {
     Uint8List imageBytes,
     String modelPath,
     double intensity,
-    String type,
-  ) async {
+    String type, {
+    CoverPalette? palette,
+  }) async {
     try {
-      final result = await _channel.invokeMethod<Uint8List>('colorize', {
+      final args = <String, dynamic>{
         'imageBytes': imageBytes,
         'modelPath': modelPath,
         'type': type,
         'useNnapi': false,
         'intensity': intensity,
-      });
+      };
+      // 封面调色板（可选）：原生端在 manga 后处理里用它把整体色偏/浓淡往封面方向拉。
+      if (palette != null && palette.isValid) {
+        args['paletteA'] = palette.a;
+        args['paletteB'] = palette.b;
+        args['paletteSat'] = palette.sat;
+      }
+      final result = await _channel.invokeMethod<Uint8List>('colorize', args);
       return result;
     } catch (e, s) {
       Log.error('Colorization', 'native colorize failed (type=$type): $e\n$s');
@@ -191,6 +279,7 @@ class ColorizationService {
     required Uint8List imageBytes,
     required String cacheKey,
     double intensity = 1.0,
+    CoverPalette? palette,
   }) async {
     // 每次都按当前选中的变体重新解析模型路径：
     // 切换变体后旧路径仍指向旧模型文件（文件存在），若只在 null 时检测会一直用错文件，
@@ -209,8 +298,15 @@ class ColorizationService {
     // 当前生效的原生推理类型（自选模型优先，其次变体类型）
     final modelType = await ColorizationModelManager.getSelectedType();
 
-    // 生成唯一缓存键（包含模型类型 + 参数信息，切换模型后缓存不串图）
-    final fullKey = '${modelType}_${cacheKey}_${intensity.toStringAsFixed(2)}';
+    // 生效的封面调色板：显式传入优先，否则用最近一次协调好的 _activePalette
+    final activePalette = palette ?? _activePalette;
+    final palKey = (activePalette != null && activePalette.isValid)
+        ? '_p${activePalette.a.toStringAsFixed(0)}_${activePalette.b.toStringAsFixed(0)}'
+        : '';
+
+    // 生成唯一缓存键（包含模型类型 + 参数信息 + 调色板指纹，切换后缓存不串图）
+    final fullKey =
+        '${modelType}_${cacheKey}_${intensity.toStringAsFixed(2)}$palKey';
 
     // 优先从缓存读取
     final cached = await _getFromCache(fullKey);
@@ -229,9 +325,16 @@ class ColorizationService {
 
     return _enqueueTask(() async {
       try {
-        Log.info('Colorization', 'processing image $cacheKey, intensity: $intensity, type: $modelType');
+        Log.info(
+            'Colorization', 'processing image $cacheKey, intensity: $intensity, type: $modelType${palKey.isNotEmpty ? ', palette=$palKey' : ''}');
 
-        final result = await _colorizeOnNative(imageBytes, modelPath, intensity, modelType);
+        final result = await _colorizeOnNative(
+          imageBytes,
+          modelPath,
+          intensity,
+          modelType,
+          palette: activePalette,
+        );
 
         if (result != null) {
           // 保存到缓存
