@@ -321,8 +321,9 @@ class ColorizeEngine {
         Imgproc.cvtColor(originalBgr, grayU8, Imgproc.COLOR_BGR2GRAY)
 
         // 参考实现：长边缩到 longSide，INTER_AREA，右侧/下侧补白到 32 的倍数。
-        // 576 比 384 细节明显更连贯（官方也给了 576 档），代价约 2x 推理时间。
-        val longSide = 576
+        // 384→576 细节更连贯但慢一倍（576 约 3.3s/页，512 约 2.8s，448 约 2.0s）。
+        // 取 512：观感与 576 几乎无差（对比图看字/脸都够），比 576 快约 15%。
+        val longSide = 512
         val scale = longSide.toDouble() / maxOf(w, h).toDouble()
         val contentW = maxOf(1, Math.round(w * scale).toInt())
         val contentH = maxOf(1, Math.round(h * scale).toInt())
@@ -483,6 +484,61 @@ class ColorizeEngine {
         val lCh = planesLab[0]
         val aCh = planesLab[1]
         val bCh = planesLab[2]
+
+        // ---- 明暗修复（摸高不摸暗）----
+        // 模型预测的 L 整体比原图暗：纸白 97→91、中间调 60→48，暗部（黑发/墨线）倒是基本准确。
+        // 所以只对"亮部"做平滑提升（按原图 L* 建权重：L0<=30 不动，L0>=55 完全用原图 L），
+        // 暗部保持模型自己的 L 不动，避免把黑发/墨线提亮成灰红。
+        // 同时暗部色度按 L0 做门控：L0<=10 去色、>=30 全保留——黑发/黑线保持中性黑。
+        val gray3AsBgr = Mat()
+        Imgproc.cvtColor(grayU8, gray3AsBgr, Imgproc.COLOR_GRAY2BGR)
+        val grayAsFloat = Mat()
+        gray3AsBgr.convertTo(grayAsFloat, CvType.CV_32FC3, 1.0 / 255.0)
+        gray3AsBgr.release()
+        val origLab = Mat()
+        Imgproc.cvtColor(grayAsFloat, origLab, Imgproc.COLOR_RGB2Lab)
+        grayAsFloat.release()
+        val origL = Mat()
+        Core.extractChannel(origLab, origL, 0)
+        origLab.release()
+        // w: L0<=30 → 0（完全保留模型 L）；L0>=55 → 1（完全用原图 L）；中间 smoothstep
+        val weightL = Mat()
+        Core.subtract(origL, Scalar(30.0), weightL)
+        Core.multiply(weightL, Scalar(1.0 / 25.0), weightL)
+        Core.min(weightL, Scalar(1.0), weightL)
+        Core.max(weightL, Scalar(0.0), weightL)
+        // smoothstep: w = w*w*(3-2w)
+        val w2 = Mat()
+        Core.multiply(weightL, weightL, w2)
+        val t1 = Mat()
+        Core.multiply(weightL, Scalar(-2.0), t1)
+        Core.add(t1, Scalar(3.0), t1)   // 3 - 2w
+        Core.multiply(w2, t1, w2)       // w^2*(3-2w)
+        t1.release(); weightL.release()
+        // lCh = lCh + (origL - lCh) * w2
+        val lDiff = Mat()
+        Core.subtract(origL, lCh, lDiff)
+        val lFix = Mat()
+        Core.multiply(lDiff, w2, lFix)
+        Core.add(lCh, lFix, lCh)
+        lFix.release(); lDiff.release()
+        // 暗部色度门控：k = smoothstep((L0-10)/20)，L0<=10 去色，L0>=30 全保留
+        val kCh = Mat()
+        Core.subtract(origL, Scalar(10.0), kCh)
+        Core.multiply(kCh, Scalar(1.0 / 20.0), kCh)
+        Core.min(kCh, Scalar(1.0), kCh)
+        Core.max(kCh, Scalar(0.0), kCh)
+        val k2 = Mat()
+        Core.multiply(kCh, kCh, k2)
+        val t2 = Mat()
+        Core.multiply(kCh, Scalar(-2.0), t2)
+        Core.add(t2, Scalar(3.0), t2)
+        Core.multiply(k2, t2, kCh)      // k = smoothstep
+        t2.release(); k2.release()
+        Core.multiply(aCh, kCh, aCh)
+        Core.multiply(bCh, kCh, bCh)
+        kCh.release(); w2.release(); origL.release()
+
         // 纸白判定：原图灰度 > 0.93 的像素
         val paperMask = Mat()
         val grayFPost = Mat()
@@ -502,22 +558,18 @@ class ColorizeEngine {
         softClampChroma(aCh, POST_CHROMA_SAT, POST_CHROMA_LIMIT)
         softClampChroma(bCh, POST_CHROMA_SAT, POST_CHROMA_LIMIT)
 
-        // ---- 封面调色板引导（可选）----
-        // 把整页的「主体色相均值」往封面方向轻轻拉一点（权重 0.35），并按封面平均饱和度
-        // 调整浓淡（饱和度系数 0.6~1.3 之间）。只改整体色调倾向，不动逐像素色相结构，
-        // 所以不会把已经认对的肤色/发色打乱，只是让每部作品的味道更贴近它的封面。
+        // ---- 封面轻引导（可选）----
+        // 只做「轻微」调整：权重 0.15（原 0.35 太重），饱和度系数限制在 0.92~1.08。
+        // 黑/白封面在 Dart 侧已判为无效（不传 palette），此时完全由模型自己判断颜色。
         if (palette != null) {
-            // 当前整页彩色像素（|chroma| > 8）的 a/b 均值
             val aMean = Core.mean(aCh).`val`[0]
             val bMean = Core.mean(bCh).`val`[0]
             val da = palette.a - aMean
             val db = palette.b - bMean
-            // 只拉向封面（限幅，避免把模型已经合理的肤色拉飞）
-            val pull = 0.35
+            val pull = 0.15
             Core.add(aCh, Scalar((da * pull).toDouble(), 0.0), aCh)
             Core.add(bCh, Scalar((db * pull).toDouble(), 0.0), bCh)
-            // 饱和度系数：封面饱和度越高的作品，颜色越浓；限制在 0.85~1.15 的温和范围
-            val satFactor = (palette.sat / 24.0).coerceIn(0.85, 1.15).toFloat()
+            val satFactor = (palette.sat / 24.0).coerceIn(0.92, 1.08).toFloat()
             Core.multiply(aCh, Scalar(satFactor.toDouble()), aCh)
             Core.multiply(bCh, Scalar(satFactor.toDouble()), bCh)
         }
