@@ -235,7 +235,6 @@ class Settings with ChangeNotifier {
     'anime4KV4Intensity': 1.0, // v4 upscale intensity (reserved, currently fixed 1.0)
     'enableColorization': false, // enable image colorization
     'colorizationIntensity': 1.0, // colorization intensity (0.3 - 1.2)
-    'colorizationFollowCover': true, // use comic cover palette to guide color style
   };
 
   operator [](String key) {
