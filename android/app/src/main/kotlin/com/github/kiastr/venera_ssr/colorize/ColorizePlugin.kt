@@ -132,6 +132,10 @@ class ColorizePlugin : MethodChannel.MethodCallHandler {
         val type = call.argument<String>("type") ?: "deoldify"
         val useNnapi = call.argument<Boolean>("useNnapi") ?: false
         val intensity = call.argument<Double>("intensity")?.toFloat() ?: 1.0f
+        // 封面调色板（可选）：目标色相均值(a,b)与平均饱和度；缺省时用模型默认后处理。
+        val paletteA = call.argument<Double>("paletteA")?.toFloat()
+        val paletteB = call.argument<Double>("paletteB")?.toFloat()
+        val paletteSat = call.argument<Double>("paletteSat")?.toFloat()
 
         if (imageBytes == null || modelPath == null) {
             result.error("BAD_ARGS", "imageBytes / modelPath 不能为空", null)
@@ -151,7 +155,10 @@ class ColorizePlugin : MethodChannel.MethodCallHandler {
                         result.error("DECODE_FAILED", "无法解码输入图片", null)
                         return@execute
                     }
-                val outBitmap = engine.colorize(inputBitmap, modelPath, type, useNnapi, intensity)
+                val outBitmap = engine.colorize(
+                    inputBitmap, modelPath, type, useNnapi, intensity,
+                    paletteA, paletteB, paletteSat,
+                )
                 val baos = ByteArrayOutputStream()
                 outBitmap.compress(Bitmap.CompressFormat.PNG, 100, baos)
                 inputBitmap.recycle()
