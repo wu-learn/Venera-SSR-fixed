@@ -78,6 +78,20 @@ class ColorizationModelManager {
     'https://huggingface.co/lookx2/manga-colorization/resolve/main/manga-colorizer-int8.onnx',
   ];
 
+  /// 漫画 manga-colorization-v2 fp32（ifritraen/manga-colorization-v2-fp32，123MB）
+  /// 输出值域 [0,1]（与 int8 版的 [-1,1] 不同，原生端按 min/max 自适应）。
+  static const List<String> _mangaFp32Urls = [
+    'https://hf-mirror.com/ifritraen/manga-colorization-v2-fp32/resolve/main/manga_colorization_v2_fp32.onnx',
+    'https://huggingface.co/ifritraen/manga-colorization-v2-fp32/resolve/main/manga_colorization_v2_fp32.onnx',
+  ];
+
+  /// 漫画 manga-colorization-v2 fp16（Faridzar/manga-colorization-v2-onnx，61.6MB）
+  /// 输出值域 [0,1]。
+  static const List<String> _mangaFp16Urls = [
+    'https://hf-mirror.com/Faridzar/manga-colorization-v2-onnx/resolve/main/manga-colorize-fp16.onnx',
+    'https://huggingface.co/Faridzar/manga-colorization-v2-onnx/resolve/main/manga-colorize-fp16.onnx',
+  ];
+
   /// 可选模型变体（设置页切换；不同变体对应不同原生推理管线）
   static const List<ColorizationModelVariant> modelVariants = [
     ColorizationModelVariant(
@@ -88,6 +102,24 @@ class ColorizationModelManager {
       urls: _mangaUrls,
       minSize: 20 * 1024 * 1024,
       sizeHintMB: 33,
+    ),
+    ColorizationModelVariant(
+      id: 'manga-fp16',
+      label: '漫画上色 fp16 (62MB, 更细)',
+      type: 'manga',
+      fileName: 'manga_colorize_fp16.onnx',
+      urls: _mangaFp16Urls,
+      minSize: 40 * 1024 * 1024,
+      sizeHintMB: 62,
+    ),
+    ColorizationModelVariant(
+      id: 'manga-fp32',
+      label: '漫画上色 fp32 (123MB, 最高精度)',
+      type: 'manga',
+      fileName: 'manga_colorization_v2_fp32.onnx',
+      urls: _mangaFp32Urls,
+      minSize: 80 * 1024 * 1024,
+      sizeHintMB: 123,
     ),
     ColorizationModelVariant(
       id: 'ddcolor-int8',
