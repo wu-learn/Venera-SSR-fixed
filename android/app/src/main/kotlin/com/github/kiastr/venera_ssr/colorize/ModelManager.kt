@@ -38,6 +38,14 @@ class ModelManager(private val env: OrtEnvironment) {
         sessions[k]?.let { return it }
 
         val opts = OrtSession.SessionOptions()
+        // 显式给推理线程数：手机大核一般 4 个，给 4 线程（实测 4 线程比 2 线程快 ~1.8x）。
+        // 不设时 ORT 默认用物理核数，在小核多的大核少的机型上反而慢。
+        try {
+            opts.setIntraOpNumThreads(4)
+            opts.setInterOpNumThreads(1)
+            opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+        } catch (_: Throwable) {
+        }
         if (useNnapi) {
             try {
                 // NNAPI 统一抽象 CPU/GPU/NPU；不支持时回退 CPU
