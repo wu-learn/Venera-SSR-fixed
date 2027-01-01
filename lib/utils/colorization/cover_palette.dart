@@ -27,7 +27,10 @@ class CoverPalette {
     required this.chromaFrac,
   });
 
-  bool get isValid => chromaFrac > 0.01;
+  /// 封面是否"有彩色"可用于引导。
+  /// 黑白/灰阶封面（chromaFrac≈0 或 sat 很小）返回 false →
+  /// 调用方不传 palette，让模型自己按画面判断各区域颜色（用户要求）。
+  bool get isValid => chromaFrac > 0.05 && sat > 4.0;
 
   double get warmth => a + b;
 
