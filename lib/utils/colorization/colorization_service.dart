@@ -51,7 +51,7 @@ class ColorizationService {
 
   /// 缓存版本：改后处理算法（明暗修复/色度门控/tanh 限幅）时递增，
   /// 让旧缓存失效，否则用户升级后仍读到旧算法的图。
-  static const String _cacheVersion = 'v6';
+  static const String _cacheVersion = 'v7';
 
   /// 当前正在运行的任务数
   int _runningTasks = 0;
