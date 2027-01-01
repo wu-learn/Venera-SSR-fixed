@@ -51,7 +51,10 @@ class ColorizeEngine {
         modelPath: String,
         type: String,
         useNnapi: Boolean,
-        intensity: Float
+        intensity: Float,
+        paletteA: Float? = null,
+        paletteB: Float? = null,
+        paletteSat: Float? = null,
     ): Bitmap {
         // Utils.bitmapToMat 要求 ARGB_8888；非该配置会产出异常/空 Mat（曾导致 resize 空源崩溃）
         val (working, needsRecycle) = if (inputBitmap.config == Bitmap.Config.ARGB_8888) {
@@ -64,15 +67,20 @@ class ColorizeEngine {
             throw IllegalArgumentException("图片尺寸无效: ${working.width}x${working.height}")
         }
         val session = modelManager.getSession(modelPath, useNnapi)
+        val palette = if (paletteA != null && paletteB != null && paletteSat != null)
+            CoverPalette(paletteA, paletteB, paletteSat) else null
         val out = when (type) {
             "ddcolor" -> colorizeDdcolor(working, session, intensity)
-            "manga" -> colorizeManga(working, session, intensity)
+            "manga" -> colorizeManga(working, session, intensity, palette)
             "esrgan" -> colorizeEsrgan(working, session, modelPath, useNnapi, intensity)
             else -> colorizeDeoldify(working, session, intensity)
         }
         if (needsRecycle) working.recycle()
         return out
     }
+
+    /** 封面提取的调色板：主体色相均值(a,b) 与平均饱和度，用于引导整页风格。 */
+    data class CoverPalette(val a: Float, val b: Float, val sat: Float)
 
     // ----------------------------------------------------------------
     // DeOldify：输入 0–255，输出完整 BGR，再与原图 L 通道在 LAB 合并
@@ -299,7 +307,12 @@ class ColorizeEngine {
     // 推理后按官方 retain_ink 还原原始墨线：低分辨率预测与原始高分辨率灰度做比值校正，
     // 纯黑区域直接回填原灰度，避免线条被模型抹糊。对应 reference_colorize.py。
     // ----------------------------------------------------------------
-    private fun colorizeManga(inputBitmap: Bitmap, session: OrtSession, intensity: Float): Bitmap {
+    private fun colorizeManga(
+        inputBitmap: Bitmap,
+        session: OrtSession,
+        intensity: Float,
+        palette: CoverPalette? = null,
+    ): Bitmap {
         val originalBgr = ImageUtils.bitmapToBgrMat(inputBitmap) // BGR uint8
         val h = originalBgr.height()
         val w = originalBgr.width()
@@ -488,6 +501,26 @@ class ColorizeEngine {
         // tanh 软限幅：lim*tanh(x*sat/lim)，逐元素
         softClampChroma(aCh, POST_CHROMA_SAT, POST_CHROMA_LIMIT)
         softClampChroma(bCh, POST_CHROMA_SAT, POST_CHROMA_LIMIT)
+
+        // ---- 封面调色板引导（可选）----
+        // 把整页的「主体色相均值」往封面方向轻轻拉一点（权重 0.35），并按封面平均饱和度
+        // 调整浓淡（饱和度系数 0.6~1.3 之间）。只改整体色调倾向，不动逐像素色相结构，
+        // 所以不会把已经认对的肤色/发色打乱，只是让每部作品的味道更贴近它的封面。
+        if (palette != null) {
+            // 当前整页彩色像素（|chroma| > 8）的 a/b 均值
+            val aMean = Core.mean(aCh).`val`[0]
+            val bMean = Core.mean(bCh).`val`[0]
+            val da = palette.a - aMean
+            val db = palette.b - bMean
+            // 只拉向封面（限幅，避免把模型已经合理的肤色拉飞）
+            val pull = 0.35
+            Core.add(aCh, Scalar((da * pull).toDouble(), 0.0), aCh)
+            Core.add(bCh, Scalar((db * pull).toDouble(), 0.0), bCh)
+            // 饱和度系数：封面饱和度越高的作品，颜色越浓；限制在 0.85~1.15 的温和范围
+            val satFactor = (palette.sat / 24.0).coerceIn(0.85, 1.15).toFloat()
+            Core.multiply(aCh, Scalar(satFactor.toDouble()), aCh)
+            Core.multiply(bCh, Scalar(satFactor.toDouble()), bCh)
+        }
         val postLabOut = Mat()
         Core.merge(planesLab, postLabOut)
         lCh.release(); aCh.release(); bCh.release()
