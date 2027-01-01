@@ -248,18 +248,15 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
 
       Log.info('ComicImage', 'Colorization: start processing ${provider.key}');
 
-      // 封面调色板：若用户在设置中开启「跟随封面风格」，用该漫画封面提取的
-      // 主色相/饱和度引导本次上色（同一本漫画只下载/解析一次，之后走内存缓存）。
+      // 封面轻引导调色板（内存缓存命中即用；黑白封面返回 null，模型自己判断颜色）
       CoverPalette? palette;
-      if (appdata.settings['colorizationFollowCover'] == true) {
-        try {
-          palette = await ColorizationService.instance.paletteForComic(
-            provider.cid,
-            provider.sourceKey ?? "",
-          );
-        } catch (e) {
-          Log.warning('ComicImage', 'cover palette failed: $e');
-        }
+      try {
+        palette = await ColorizationService.instance.paletteForComic(
+          provider.cid,
+          provider.sourceKey ?? "",
+        );
+      } catch (e) {
+        Log.warning('ComicImage', 'cover palette failed: $e');
       }
 
       final result = await ColorizationService.instance.processImage(
