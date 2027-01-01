@@ -307,10 +307,14 @@ class _ColorizationSettingsState extends State<ColorizationSettings> {
                               await ColorizationModelManager.setSelectedVariant(
                                 v.id,
                               );
-                              // 切换变体：丢弃旧模型会话、清空上色缓存（不同模型输出不同）、重新解析模型路径
+                              // 切换变体：丢弃旧模型会话、清空上色磁盘缓存（不同模型输出不同）、
+                              // 再清 Flutter 内存图片缓存 + 重置已加载页面的上色状态，
+                              // 否则回到阅读页看到的还是上一个模型渲染并缓存的图片（表现为“换模型没效果”）。
                               await ColorizationService.instance.resetNativeSession();
                               await ColorizationService.instance.clearCache();
                               await ColorizationService.instance.checkModelAvailable();
+                              PaintingBinding.instance.imageCache.clear();
+                              ComicImage.clear();
                               await _refreshModelStatus();
                             },
                           );
