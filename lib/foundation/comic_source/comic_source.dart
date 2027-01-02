@@ -75,6 +75,7 @@ class ComicSourceManager with ChangeNotifier, Init {
 
   Future reload() async {
     _sources.clear();
+    ComicSource._clearInitFutures();
     JsEngine().runCode("ComicSource.sources = {};");
     await doInit();
     notifyListeners();
@@ -108,6 +109,69 @@ class ComicSourceManager with ChangeNotifier, Init {
 }
 
 class ComicSource {
+  static final Map<String, Future<void>> _initFutures = {};
+  static final Set<String> _hasInitFunc = {};
+
+  static void _clearInitFutures() {
+    _initFutures.clear();
+    _hasInitFunc.clear();
+  }
+
+  static void _startInit(String key) {
+    _hasInitFunc.add(key);
+    _initFutures[key] = Future<void>(() async {
+      try {
+        final res = JsEngine().runCode("ComicSource.sources.$key.init()");
+        if (res is Future) {
+          await res;
+        }
+      } catch (e) {
+        Log.warning("ComicSource", "$key.init() error: $e");
+      }
+    });
+  }
+
+  /// 等待漫画源异步 init() 完成（如 JM 拉取动态 apiDomains），防止冷启动进入发现/详情页报 get baseUrl undefined。
+  static Future<void> ensureSourceReady(
+    String key, {
+    bool forceRestart = false,
+  }) async {
+    if (!_hasInitFunc.contains(key)) return;
+    if (forceRestart || !_initFutures.containsKey(key)) {
+      _startInit(key);
+    }
+    final fut = _initFutures[key];
+    if (fut == null) return;
+    try {
+      await fut.timeout(const Duration(seconds: 4));
+    } catch (_) {}
+  }
+
+  /// 执行漫画源异步 JS 方法：先等待 init()，若仍因冷启动域名未就绪报 undefined，则补跑一次 init() 并重试。
+  static Future<dynamic> runSourceAsync(String key, String jsCode) async {
+    await ensureSourceReady(key);
+    try {
+      var res = JsEngine().runCode(jsCode);
+      if (res is Future) {
+        res = await res;
+      }
+      return res;
+    } catch (e) {
+      final msg = e.toString();
+      if (_hasInitFunc.contains(key) &&
+          (msg.contains('cannot read property') ||
+              msg.contains('of undefined'))) {
+        await ensureSourceReady(key, forceRestart: true);
+        var retryRes = JsEngine().runCode(jsCode);
+        if (retryRes is Future) {
+          retryRes = await retryRes;
+        }
+        return retryRes;
+      }
+      rethrow;
+    }
+  }
+
   static List<ComicSource> all() => ComicSourceManager().all();
 
   static ComicSource? find(String key) => ComicSourceManager().find(key);

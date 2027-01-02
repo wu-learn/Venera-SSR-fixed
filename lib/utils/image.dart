@@ -24,19 +24,26 @@ class Image {
 
   static Future<Image> decodeImage(Uint8List data) async {
     var codec = await ui.instantiateImageCodec(data);
-    var frame = await codec.getNextFrame();
-    codec.dispose();
-    var info = await frame.image.toByteData(format: ui.ImageByteFormat.rawStraightRgba);
-    if (info == null) {
-      throw Exception('Failed to decode image');
+    ui.FrameInfo frame;
+    try {
+      frame = await codec.getNextFrame();
+    } finally {
+      codec.dispose();
     }
-    var image = Image(
-      info.buffer.asUint32List(),
-      frame.image.width,
-      frame.image.height,
-    );
-    frame.image.dispose();
-    return image;
+    try {
+      var info = await frame.image
+          .toByteData(format: ui.ImageByteFormat.rawStraightRgba);
+      if (info == null) {
+        throw Exception('Failed to decode image');
+      }
+      return Image(
+        info.buffer.asUint32List(),
+        frame.image.width,
+        frame.image.height,
+      );
+    } finally {
+      frame.image.dispose();
+    }
   }
 
   Color getPixelAtIndex(int index) {
@@ -194,11 +201,7 @@ class Color {
 }
 
 class JsEngine {
-  static final JsEngine _instance = JsEngine._();
-
-  factory JsEngine() => _instance;
-
-  JsEngine._() {
+  JsEngine.create() {
     _engine = FlutterQjs();
     _engine!.dispatch();
     var setGlobalFunc =
@@ -211,6 +214,17 @@ class JsEngine {
 
   dynamic runCode(String js, [String? name]) {
     return _engine!.evaluate(js, name: name);
+  }
+
+  void dispose() {
+    images.clear();
+    try {
+      _engine?.close();
+    } catch (_) {}
+    try {
+      _engine?.port.close();
+    } catch (_) {}
+    _engine = null;
   }
 
   var images = <int, Image>{};
@@ -294,29 +308,35 @@ class JsEngine {
 var _tasksCount = 0;
 
 Future<Uint8List> modifyImageWithScript(Uint8List data, String script) async {
-  while (_tasksCount > 3) {
-    await Future.delayed(const Duration(milliseconds: 200));
+  // 严格串行解混淆（每次仅允许 1 个 Isolate），避免 JM 等切图源并发解码多张 15~40MB RGBA 整图引发 OOM 闪退
+  while (_tasksCount >= 1) {
+    await Future.delayed(const Duration(milliseconds: 80));
   }
   _tasksCount++;
   try {
     var image = await Image.decodeImage(data);
     var initJs = await rootBundle.loadString('assets/init.js');
     return await Isolate.run(() {
-      var jsEngine = JsEngine();
-      jsEngine.runCode(initJs, '<init>');
-      jsEngine.runCode(script);
-      var key = jsEngine.setImage(image);
-      var res = jsEngine.runCode('''
-        let func = () => {
-          let image = new Image($key);
-          let result = modifyImage(image);
-          return result.key;
-        }
-        func();
-      ''');
-      var newImage = jsEngine.images[res];
-      var data = newImage!.encodePng();
-      return Uint8List.fromList(data);
+      var jsEngine = JsEngine.create();
+      try {
+        jsEngine.runCode(initJs, '<init>');
+        jsEngine.runCode(script);
+        var key = jsEngine.setImage(image);
+        var res = jsEngine.runCode('''
+          let func = () => {
+            let image = new Image($key);
+            let result = modifyImage(image);
+            return result.key;
+          }
+          func();
+        ''');
+        var newImage = jsEngine.images[res];
+        var encoded = newImage!.encodePng();
+        return Uint8List.fromList(encoded);
+      } finally {
+        // 彻底关闭 QuickJS C++ 运行时与 ReceivePort，根治每页禁漫永久泄漏原生堆的闪退根因
+        jsEngine.dispose();
+      }
     });
   } finally {
     _tasksCount--;

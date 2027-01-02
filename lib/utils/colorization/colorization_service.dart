@@ -28,6 +28,7 @@ class ColorizationParams {
   final double toneLift;
   final double inkMultiply;
   final String variantOverride;
+  final bool enableSam;
 
   const ColorizationParams({
     this.intensity = 1.0,
@@ -40,6 +41,7 @@ class ColorizationParams {
     this.toneLift = 0.15,
     this.inkMultiply = 0.90,
     this.variantOverride = '',
+    this.enableSam = true,
   });
 
   /// 读取某本漫画当前生效的参数（若该书开了独立配置，自动读取单本覆盖值；否则继承全局）
@@ -56,12 +58,13 @@ class ColorizationParams {
       toneLift: (g('colorizationToneLift') as num?)?.toDouble() ?? 0.15,
       inkMultiply: (g('colorizationInkMultiply') as num?)?.toDouble() ?? 0.90,
       variantOverride: (g('colorizationVariantOverride') as String?) ?? '',
+      enableSam: g('colorizationEnableSam') != false,
     );
   }
 
-  /// 磁盘缓存指纹（任意滑块或模型/画风变更都会自然切到新缓存键，不串图）
+  /// 磁盘缓存指纹（任意滑块或模型/画风/语义模式变更都会自然切到新缓存键，不串图）
   String get cacheFingerprint =>
-      's${longSide}_${stylePreset}_${skinPreset}_st${(styleStrength * 100).round()}_sa${(saturation * 100).round()}_w${warmth.round()}_tl${(toneLift * 100).round()}_im${(inkMultiply * 100).round()}_in${(intensity * 100).round()}';
+      's${longSide}_${stylePreset}_${skinPreset}_st${(styleStrength * 100).round()}_sa${(saturation * 100).round()}_w${warmth.round()}_tl${(toneLift * 100).round()}_im${(inkMultiply * 100).round()}_in${(intensity * 100).round()}_${enableSam ? 'sam1' : 'sam0'}';
 }
 
 /// 图像上色服务（单例）
@@ -123,7 +126,7 @@ class ColorizationService {
   }) {
     final existing = _pendingHeals[baseCacheKey];
     if (existing != null) {
-      if (existing.attempts >= 3) return;
+      if (existing.attempts >= 5) return;
       _scheduleAutoHeal(delayMs: 320);
       return;
     }
@@ -169,7 +172,7 @@ class ColorizationService {
         expiredKeys.add(entry.key);
         continue;
       }
-      if (t.attempts >= 3) {
+      if (t.attempts >= 5) {
         expiredKeys.add(entry.key);
         continue;
       }
@@ -193,7 +196,7 @@ class ColorizationService {
       // 仍有在冷却中的待补页，稍后再试一次
       if (_pendingHeals.values.any((t) =>
           !t.inProgress &&
-          t.attempts < 3 &&
+          t.attempts < 5 &&
           t.readingKey == _currentReadingKey &&
           (t.pageIndex - _currentPage).abs() <= 8)) {
         _scheduleAutoHeal(delayMs: 1200);
@@ -203,20 +206,25 @@ class ColorizationService {
 
     final target = best;
     target.inProgress = true;
-    target.attempts++;
     target.lastAttemptMs = now;
     unawaited(_executeAutoHeal(target));
   }
 
   Future<void> _executeAutoHeal(_PendingHealTarget target) async {
     try {
+      final isNear = (target.pageIndex - _currentPage).abs() <= 2;
+      if (!isNear && _queue.where((q) => q.priority == 0).length >= 3) {
+        // 仅因当前屏繁忙暂缓补色：不消耗重试配额，稍后自动再补
+        return;
+      }
+      target.attempts++;
       final ok = await prefetchComicPage(
         imageKey: target.imageKey,
         sourceKey: target.sourceKey,
         cid: target.cid,
         eid: target.eid,
         pageIndex: target.pageIndex,
-        forcePriority: (target.pageIndex - _currentPage).abs() <= 2 ? 0 : 1,
+        forcePriority: isNear ? 0 : 1,
       );
       if (ok) {
         _pendingHeals.remove(target.baseCacheKey);
@@ -225,7 +233,7 @@ class ColorizationService {
     } finally {
       target.inProgress = false;
       if (_pendingHeals.isNotEmpty) {
-        _scheduleAutoHeal(delayMs: 220);
+        _scheduleAutoHeal(delayMs: 260);
       }
     }
   }
@@ -240,8 +248,8 @@ class ColorizationService {
   String _currentReadingKey = '';
   int _currentPage = 1;
 
-  /// 缓存版本号（v11：修复偏黄/旧扫图黑白页误判彩页导致的永久黑白缓存 + 自动补色自愈）
-  static const String _cacheVersion = 'v11';
+  /// 缓存版本号（v12：对齐 MLC-v6 512×512 训练原尺寸 + SAM 2.1 29MB 语义分割增强 + 彻底防漏色）
+  static const String _cacheVersion = 'v12';
 
   int _runningTasks = 0;
   final List<_QueuedColorTask> _queue = [];
@@ -260,6 +268,14 @@ class ColorizationService {
     }
     _currentReadingKey = readingKey;
     _currentPage = normalizedPage;
+    // 滑回曾经漏色的页面附近时自动清零重试计数，确保肉眼回到该页必补成彩色
+    for (final t in _pendingHeals.values) {
+      if (t.readingKey == readingKey &&
+          (t.pageIndex - normalizedPage).abs() <= 2 &&
+          !t.inProgress) {
+        t.attempts = 0;
+      }
+    }
     _sortQueue();
     if (_pendingHeals.isNotEmpty) {
       _scheduleAutoHeal(delayMs: 220);
@@ -501,6 +517,7 @@ class ColorizationService {
     ColorizationParams params, {
     CoverPalette? palette,
     required String pageKey,
+    String? samModelPath,
     int priority = 0,
     int pageIndex = 0,
   }) async {
@@ -527,6 +544,9 @@ class ColorizationService {
         'priority': priority,
         'pageIndex': pageIndex,
       };
+      if (samModelPath != null && samModelPath.isNotEmpty) {
+        args['samModelPath'] = samModelPath;
+      }
       if (coverStyleArr != null) {
         args['coverStyle'] = coverStyleArr;
       }
@@ -586,6 +606,10 @@ class ColorizationService {
     );
     if (resolved == null) return null;
     final (_, modelType, variantId) = resolved;
+    final samPath = (modelType == 'mlc_v6' && params.enableSam)
+        ? await ColorizationModelManager.resolveSamModelPath()
+        : null;
+    final samTag = samPath != null ? '_samon' : '_samoff';
     final activePalette = palette ?? _activePalette;
     final palKey = (params.stylePreset == 'cover' &&
             activePalette != null &&
@@ -593,7 +617,7 @@ class ColorizationService {
         ? '_c${activePalette.fingerprint}'
         : '';
     final fullKey =
-        '${_cacheVersion}_${variantId}_${modelType}_${cacheKey}_${params.cacheFingerprint}$palKey';
+        '${_cacheVersion}_${variantId}_$modelType${samTag}_${cacheKey}_${params.cacheFingerprint}$palKey';
     return _getFromCache(fullKey);
   }
 
@@ -608,6 +632,7 @@ class ColorizationService {
     int pageIndex = 0,
     String readingKey = '',
     VoidCallback? onDropped,
+    bool Function()? isCancelled,
   }) async {
     final effParams = params ?? ColorizationParams(intensity: intensity);
     final resolved = await ColorizationModelManager.resolveActiveModel(
@@ -620,6 +645,11 @@ class ColorizationService {
     final (modelPath, modelType, variantId) = resolved;
     _modelPath = modelPath;
 
+    final samPath = (modelType == 'mlc_v6' && effParams.enableSam)
+        ? await ColorizationModelManager.resolveSamModelPath()
+        : null;
+    final samTag = samPath != null ? '_samon' : '_samoff';
+
     final activePalette = palette ?? _activePalette;
     final palKey = (effParams.stylePreset == 'cover' &&
             activePalette != null &&
@@ -628,7 +658,7 @@ class ColorizationService {
         : '';
 
     final fullKey =
-        '${_cacheVersion}_${variantId}_${modelType}_${cacheKey}_${effParams.cacheFingerprint}$palKey';
+        '${_cacheVersion}_${variantId}_$modelType${samTag}_${cacheKey}_${effParams.cacheFingerprint}$palKey';
 
     final cached = await _getFromCache(fullKey);
     if (cached != null) {
@@ -640,9 +670,12 @@ class ColorizationService {
     if (inflight != null) {
       // 如果原本是低优预上色任务正在排队，当前屏请求命中同一个 fullKey 时升级为高优并重排
       for (final q in _queue) {
-        if (q.fullKey == fullKey && priority < q.priority) {
-          q.priority = priority;
-          _sortQueue();
+        if (q.fullKey == fullKey) {
+          q.waiters++;
+          if (priority < q.priority) {
+            q.priority = priority;
+            _sortQueue();
+          }
           break;
         }
       }
@@ -659,6 +692,7 @@ class ColorizationService {
             effParams,
             palette: activePalette,
             pageKey: cacheKey,
+            samModelPath: samPath,
             priority: priority,
             pageIndex: pageIndex,
           );
@@ -678,6 +712,7 @@ class ColorizationService {
       priority: priority,
       pageIndex: pageIndex,
       readingKey: readingKey,
+      isCancelled: isCancelled,
       onDrop: () {
         _inFlight.remove(fullKey);
         onDropped?.call();
@@ -727,6 +762,7 @@ class ColorizationService {
         )) {
           if (p.imageBytes != null) {
             rawBytes = p.imageBytes;
+            break;
           }
         }
       }
@@ -759,6 +795,7 @@ class ColorizationService {
     required int pageIndex,
     required String readingKey,
     VoidCallback? onDrop,
+    bool Function()? isCancelled,
   }) {
     final completer = Completer<T?>();
     final item = _QueuedColorTask(
@@ -767,6 +804,7 @@ class ColorizationService {
       pageIndex: pageIndex,
       readingKey: readingKey,
       seq: ++_taskSeq,
+      isCancelled: isCancelled,
       run: () async {
         _runningTasks++;
         try {
@@ -797,16 +835,21 @@ class ColorizationService {
 
   void _nextTask() {
     if (_runningTasks >= _maxConcurrentTasks) return;
-    if (_queue.isEmpty) {
-      // 队列空闲后立刻检查是否有漏色黑白页需要自动补色
-      if (_pendingHeals.isNotEmpty) {
-        _scheduleAutoHeal(delayMs: 180);
+    while (_queue.isNotEmpty) {
+      _sortQueue();
+      final next = _queue.removeAt(0);
+      // 如果仅有一个发起者且该页已被快滑离屏取消，立刻跳过不浪费数秒原生推理算力
+      if (next.waiters <= 1 && next.isCancelled?.call() == true) {
+        next.drop();
+        continue;
       }
+      next.run();
       return;
     }
-    _sortQueue();
-    final next = _queue.removeAt(0);
-    next.run();
+    // 队列空闲后立刻检查是否有漏色黑白页需要自动补色
+    if (_pendingHeals.isNotEmpty) {
+      _scheduleAutoHeal(delayMs: 180);
+    }
   }
 
   Future<Uint8List?> processFile({
@@ -863,9 +906,11 @@ class ColorizationService {
 class _QueuedColorTask {
   final String fullKey;
   int priority;
+  int waiters = 1;
   final int pageIndex;
   final String readingKey;
   final int seq;
+  final bool Function()? isCancelled;
   final VoidCallback run;
   final VoidCallback onDrop;
   bool _dropped = false;
@@ -876,6 +921,7 @@ class _QueuedColorTask {
     required this.pageIndex,
     required this.readingKey,
     required this.seq,
+    this.isCancelled,
     required this.run,
     required this.onDrop,
   });

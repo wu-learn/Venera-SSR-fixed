@@ -244,6 +244,7 @@ class Settings with ChangeNotifier {
     'colorizationToneLift': 0.15, // 暗部网点变浅 (-0.2 - 0.6)
     'colorizationInkMultiply': 0.90, // 高频墨线正片叠底强度 (0.0 - 1.0)
     'colorizationVariantOverride': '', // 单本模型覆盖（空字符串=跟随全局）
+    'colorizationEnableSam': true, // SAM 2.1 语义增强（下载 29MB 语义包后自动生效，精准区分身体/裤子/腿）
   };
 
   operator [](String key) {

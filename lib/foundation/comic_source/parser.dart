@@ -170,9 +170,8 @@ class ComicSourceParser {
     await source.loadData();
 
     if (_checkExists("init")) {
-      Future.delayed(const Duration(milliseconds: 50), () {
-        JsEngine().runCode("ComicSource.sources.$_key.init()");
-      });
+      // 立刻启动源初始化并记录 Future，避免 50ms 延迟与无等待导致 JM 发现页报 get baseUrl undefined
+      ComicSource._startInit(_key!);
     }
 
     return source;
@@ -290,7 +289,8 @@ class ComicSourceParser {
       if (type == "singlePageWithMultiPart") {
         loadMultiPart = () async {
           try {
-            var res = await JsEngine().runCode(
+            var res = await ComicSource.runSourceAsync(
+              _key!,
               "ComicSource.sources.$_key.explore[$i].load()",
             );
             return Res(
@@ -317,7 +317,8 @@ class ComicSourceParser {
         if (_checkExists("explore[$i].load")) {
           loadPage = (int page) async {
             try {
-              var res = await JsEngine().runCode(
+              var res = await ComicSource.runSourceAsync(
+                _key!,
                 "ComicSource.sources.$_key.explore[$i].load(${jsonEncode(page)})",
               );
               return Res(
@@ -335,7 +336,8 @@ class ComicSourceParser {
         } else {
           loadNext = (next) async {
             try {
-              var res = await JsEngine().runCode(
+              var res = await ComicSource.runSourceAsync(
+                _key!,
                 "ComicSource.sources.$_key.explore[$i].loadNext(${jsonEncode(next)})",
               );
               return Res(
@@ -354,7 +356,8 @@ class ComicSourceParser {
       } else if (type == "multiPartPage") {
         loadMultiPart = () async {
           try {
-            var res = await JsEngine().runCode(
+            var res = await ComicSource.runSourceAsync(
+              _key!,
               "ComicSource.sources.$_key.explore[$i].load()",
             );
             return Res(
@@ -378,7 +381,8 @@ class ComicSourceParser {
       } else if (type == 'mixed') {
         loadMixed = (index) async {
           try {
-            var res = await JsEngine().runCode(
+            var res = await ComicSource.runSourceAsync(
+              _key!,
               "ComicSource.sources.$_key.explore[$i].load(${jsonEncode(index)})",
             );
             var list = <Object>[];
@@ -723,7 +727,7 @@ class ComicSourceParser {
     if (_checkExists('search.load')) {
       loadPage = (keyword, page, searchOption) async {
         try {
-          var res = await JsEngine().runCode("""
+          var res = await ComicSource.runSourceAsync(_key!, """
           ComicSource.sources.$_key.search.load(
             ${jsonEncode(keyword)}, ${jsonEncode(searchOption)}, ${jsonEncode(page)})
         """);
@@ -742,7 +746,7 @@ class ComicSourceParser {
     } else {
       loadNext = (keyword, next, searchOption) async {
         try {
-          var res = await JsEngine().runCode("""
+          var res = await ComicSource.runSourceAsync(_key!, """
           ComicSource.sources.$_key.search.loadNext(
             ${jsonEncode(keyword)}, ${jsonEncode(searchOption)}, ${jsonEncode(next)})
         """);
@@ -766,7 +770,7 @@ class ComicSourceParser {
   LoadComicFunc? _parseLoadComicFunc() {
     return (id) async {
       try {
-        var res = await JsEngine().runCode("""
+        var res = await ComicSource.runSourceAsync(_key!, """
           ComicSource.sources.$_key.comic.loadInfo(${jsonEncode(id)})
         """);
         if (res is! Map<String, dynamic>) throw "Invalid data";
@@ -783,7 +787,7 @@ class ComicSourceParser {
   LoadComicPagesFunc? _parseLoadComicPagesFunc() {
     return (id, ep) async {
       try {
-        var res = await JsEngine().runCode("""
+        var res = await ComicSource.runSourceAsync(_key!, """
           ComicSource.sources.$_key.comic.loadEp(${jsonEncode(id)}, ${jsonEncode(ep)})
         """);
         return Res(List.from(res["images"]));

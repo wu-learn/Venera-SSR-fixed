@@ -208,7 +208,13 @@ class ColorizePlugin : MethodChannel.MethodCallHandler {
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-        return BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, opts)
+        return try {
+            BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, opts)
+        } catch (_: OutOfMemoryError) {
+            System.gc()
+            opts.inSampleSize = sample * 2
+            BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, opts)
+        }
     }
 
     private fun asFloatArray(raw: Any?): FloatArray? {
@@ -337,6 +343,7 @@ class ColorizePlugin : MethodChannel.MethodCallHandler {
         val skinCard = asFloatArray(call.argument<Any>("skinCard"))
         val skipIfColored = call.argument<Boolean>("skipIfColored") ?: true
         val pageKey = call.argument<String>("pageKey")
+        val samModelPath = call.argument<String>("samModelPath")
         val priority = call.argument<Int>("priority") ?: 0
         val pageIndex = call.argument<Int>("pageIndex") ?: 0
 
@@ -358,6 +365,7 @@ class ColorizePlugin : MethodChannel.MethodCallHandler {
             palette = if (paletteA != null && paletteB != null && paletteSat != null)
                 ColorizeEngine.CoverPalette(paletteA, paletteB, paletteSat) else null,
             pageKey = pageKey,
+            samModelPath = samModelPath,
         )
 
         submitTask(

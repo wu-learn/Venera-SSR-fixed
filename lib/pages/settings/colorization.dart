@@ -20,6 +20,10 @@ class _ColorizationSettingsState extends State<ColorizationSettings> {
   bool _usingCustom = false;
   String _selectedVariant = ColorizationModelManager.defaultVariantId;
   Map<String, bool> _variantDownloaded = {};
+  bool _isSamDownloaded = false;
+  bool _isSamDownloading = false;
+  double _samDownloadProgress = 0.0;
+  String _samStatus = '';
   int _cacheBytes = 0;
 
   @override
@@ -34,6 +38,7 @@ class _ColorizationSettingsState extends State<ColorizationSettings> {
     final variant = await ColorizationModelManager.getSelectedVariant();
     final urls = await ColorizationModelManager.getModelUrls();
     final downloaded = await ColorizationModelManager.isModelDownloaded;
+    final samDownloaded = await ColorizationModelManager.isSamModelDownloaded;
     final cacheBytes = await ColorizationService.instance.getCacheSize();
     final statusMap = <String, bool>{};
     for (final v in ColorizationModelManager.modelVariants) {
@@ -44,11 +49,67 @@ class _ColorizationSettingsState extends State<ColorizationSettings> {
         _customModelName = customName;
         _modelUrls = urls;
         _isModelDownloaded = downloaded;
+        _isSamDownloaded = samDownloaded;
         _usingCustom = usingCustom;
         _selectedVariant = variant;
         _variantDownloaded = statusMap;
         _cacheBytes = cacheBytes;
       });
+    }
+  }
+
+  Future<void> _downloadSamModel() async {
+    if (_isSamDownloading) return;
+    setState(() {
+      _isSamDownloading = true;
+      _samDownloadProgress = 0.0;
+      _samStatus = '准备下载...';
+    });
+    try {
+      await ColorizationModelManager.downloadSamModel(
+        onProgress: (p) {
+          if (mounted) {
+            setState(() {
+              _samDownloadProgress = p;
+              _samStatus = '下载中 ${(p * 100).toStringAsFixed(0)}%';
+            });
+          }
+        },
+        onStatus: (s) {
+          if (mounted) setState(() => _samStatus = s);
+        },
+      );
+      appdata.settings['colorizationEnableSam'] = true;
+      appdata.saveData();
+      await ColorizationService.instance.resetNativeSession();
+      ColorizationService.instance.bumpRevision();
+      ComicImage.clear();
+      if (mounted) {
+        context.showMessage(message: 'SAM 2.1 语义包已就绪');
+      }
+    } catch (e) {
+      if (mounted) {
+        context.showMessage(message: '语义包下载失败: $e');
+      }
+    } finally {
+      _isSamDownloading = false;
+      await _refreshModelStatus();
+      if (mounted) {
+        setState(() {
+          _samStatus = _isSamDownloaded ? '' : _samStatus;
+        });
+      }
+    }
+  }
+
+  Future<void> _deleteSamModel() async {
+    await ColorizationModelManager.clearSamModel();
+    await ColorizationService.instance.resetNativeSession();
+    ColorizationService.instance.bumpRevision();
+    ComicImage.clear();
+    await _refreshModelStatus();
+    if (mounted) {
+      context.showMessage(message: '已删除 SAM 2.1 语义包');
     }
   }
 
@@ -428,6 +489,94 @@ class _ColorizationSettingsState extends State<ColorizationSettings> {
                             ),
                         ],
                       ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 0),
+            child: Material(
+              color: cs.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(16),
+              clipBehavior: Clip.antiAlias,
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                'SAM 2.1 语义增强',
+                                style: TextStyle(
+                                  fontSize: 14.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                _isSamDownloaded
+                                    ? '29 MB · 精准区分身体与衣物'
+                                    : '29 MB · 需配合 MLC-v6 使用',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: cs.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (_isSamDownloaded) ...[
+                          Switch(
+                            value: appdata.settings['colorizationEnableSam'] != false,
+                            onChanged: (v) async {
+                              appdata.settings['colorizationEnableSam'] = v;
+                              appdata.saveData();
+                              if (!v) {
+                                await ColorizationService.instance.resetNativeSession();
+                              }
+                              ColorizationService.instance.bumpRevision();
+                              ComicImage.clear();
+                              setState(() {});
+                            },
+                          ),
+                          IconButton(
+                            tooltip: '删除语义包',
+                            icon: Icon(
+                              Icons.delete_outline_rounded,
+                              size: 20,
+                              color: cs.onSurfaceVariant,
+                            ),
+                            onPressed: _deleteSamModel,
+                          ),
+                        ] else
+                          FilledButton.tonal(
+                            onPressed: _isSamDownloading ? null : _downloadSamModel,
+                            child: Text(_isSamDownloading ? '下载中...' : '下载 29MB'),
+                          ),
+                      ],
+                    ),
+                    if (_samStatus.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        _samStatus,
+                        style: TextStyle(color: cs.primary, fontSize: 12),
+                      ),
+                    ],
+                    if (_isSamDownloading) ...[
+                      const SizedBox(height: 8),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(4),
+                        child: LinearProgressIndicator(value: _samDownloadProgress),
+                      ),
+                    ],
                   ],
                 ),
               ),

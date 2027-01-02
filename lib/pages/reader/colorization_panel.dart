@@ -33,9 +33,13 @@ class _ColorizationTuningSheetState extends State<_ColorizationTuningSheet> {
   late double _inkMultiply;
   late int _longSide;
   late String _variantOverride;
+  late bool _enableSam;
 
   Set<String> _downloadedIds = {};
   bool _hasAnyModel = false;
+  bool _samDownloaded = false;
+  bool _samDownloading = false;
+  double _samProgress = 0.0;
   String? _liveHint;
   Timer? _hintTimer;
   int _activeTab = 0;
@@ -77,6 +81,7 @@ class _ColorizationTuningSheetState extends State<_ColorizationTuningSheet> {
     _inkMultiply = (g('colorizationInkMultiply') as num?)?.toDouble() ?? 0.90;
     _longSide = (g('colorizationLongSide') as num?)?.toInt() ?? 512;
     _variantOverride = (g('colorizationVariantOverride') as String?) ?? '';
+    _enableSam = g('colorizationEnableSam') != false;
   }
 
   Future<void> _loadAsyncStatus() async {
@@ -84,11 +89,42 @@ class _ColorizationTuningSheetState extends State<_ColorizationTuningSheet> {
     final anyAvail = await ColorizationService.instance.checkModelAvailable(
       variantOverride: _variantOverride,
     );
+    final samReady = await ColorizationModelManager.isSamModelDownloaded;
     if (mounted) {
       setState(() {
         _downloadedIds = downloaded.map((v) => v.id).toSet();
         _hasAnyModel = anyAvail;
+        _samDownloaded = samReady;
       });
+    }
+  }
+
+  Future<void> _downloadSamInReader() async {
+    if (_samDownloading) return;
+    setState(() {
+      _samDownloading = true;
+      _samProgress = 0.0;
+    });
+    try {
+      await ColorizationModelManager.downloadSamModel(
+        onProgress: (p) {
+          if (mounted) setState(() => _samProgress = p);
+        },
+      );
+      if (mounted) {
+        setState(() {
+          _samDownloaded = true;
+          _enableSam = true;
+        });
+      }
+      appdata.settings['colorizationEnableSam'] = true;
+      _applySetting('colorizationEnableSam', true);
+    } catch (e) {
+      if (mounted) {
+        context.showMessage(message: '语义包下载失败: $e');
+      }
+    } finally {
+      if (mounted) setState(() => _samDownloading = false);
     }
   }
 
@@ -130,6 +166,7 @@ class _ColorizationTuningSheetState extends State<_ColorizationTuningSheet> {
       'colorizationInkMultiply': 0.90,
       'colorizationLongSide': 512,
       'colorizationVariantOverride': '',
+      'colorizationEnableSam': true,
     };
     setState(() {
       _stylePreset = 'cover';
@@ -141,6 +178,7 @@ class _ColorizationTuningSheetState extends State<_ColorizationTuningSheet> {
       _inkMultiply = 0.90;
       _longSide = 512;
       _variantOverride = '';
+      _enableSam = true;
     });
     _applyMultiple(defaults);
   }
@@ -155,6 +193,7 @@ class _ColorizationTuningSheetState extends State<_ColorizationTuningSheet> {
     appdata.settings['colorizationInkMultiply'] = _inkMultiply;
     appdata.settings['colorizationLongSide'] = _longSide;
     appdata.settings['colorizationVariantOverride'] = _variantOverride;
+    appdata.settings['colorizationEnableSam'] = _enableSam;
     appdata.saveData();
     if (mounted) {
       context.showMessage(message: '已保存为所有漫画的默认调色参数');
@@ -405,6 +444,52 @@ class _ColorizationTuningSheetState extends State<_ColorizationTuningSheet> {
                             ),
                         ],
                       ),
+                      const SizedBox(height: 12),
+                      _sectionTitle('语义增强'),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          ChoiceChip(
+                            label: const Text('极速', style: TextStyle(fontSize: 12)),
+                            selected: !_enableSam || !_samDownloaded,
+                            visualDensity: VisualDensity.compact,
+                            onSelected: (_) {
+                              setState(() => _enableSam = false);
+                              _applySetting('colorizationEnableSam', false);
+                            },
+                          ),
+                          ChoiceChip(
+                            label: Text(
+                              _samDownloading
+                                  ? '下载中 ${(_samProgress * 100).round()}%'
+                                  : (_samDownloaded
+                                      ? 'SAM 2.1'
+                                      : 'SAM 2.1 · 下载 29MB'),
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                            selected: _enableSam && _samDownloaded,
+                            visualDensity: VisualDensity.compact,
+                            onSelected: (_) {
+                              if (_samDownloading) return;
+                              if (!_samDownloaded) {
+                                _downloadSamInReader();
+                                return;
+                              }
+                              setState(() => _enableSam = true);
+                              _applySetting('colorizationEnableSam', true);
+                            },
+                          ),
+                        ],
+                      ),
+                      if (_samDownloading) ...[
+                        const SizedBox(height: 8),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(4),
+                          child: LinearProgressIndicator(value: _samProgress),
+                        ),
+                      ],
                       const SizedBox(height: 12),
                       _sectionTitle('模型'),
                       const SizedBox(height: 6),

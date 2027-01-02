@@ -249,8 +249,9 @@ class ReaderImageProvider
           }
         }
         checkStop();
+        Uint8List? result;
         try {
-          final result = await ColorizationService.instance.processImage(
+          result = await ColorizationService.instance.processImage(
             imageBytes: bytes,
             cacheKey: baseCacheKey,
             params: params,
@@ -258,27 +259,26 @@ class ReaderImageProvider
             priority: 0,
             pageIndex: page,
             readingKey: '$cid@$eid',
+            isCancelled: () {
+              try {
+                checkStop();
+                return false;
+              } catch (_) {
+                return true;
+              }
+            },
           );
-          if (result != null) {
-            bytes = result;
-          } else {
-            // 无论因快滑淘汰、低内存回收还是单次推理异常返回 null：
-            // 1) 立刻从 Flutter ImageCache 驱逐，绝不把黑白原图永久封死在内存缓存；
-            // 2) 登记到自动补色列表，队列空闲或滑回附近时自动补色并无闪烁替换已挂载的黑白帧！
-            scheduleMicrotask(() {
-              PaintingBinding.instance.imageCache.evict(this);
-            });
-            ColorizationService.instance.registerUncoloredFallback(
-              baseCacheKey: baseCacheKey,
-              imageKey: imageKey,
-              sourceKey: sourceKey,
-              cid: cid,
-              eid: eid,
-              pageIndex: page,
-            );
-          }
         } catch (e, s) {
           Log.error('ReaderImage', 'Colorization processing error: $e', s);
+        }
+        // 若用户在排队期间已离屏取消，立刻向上抛出停止异常，绝不把未上色原图塞进屏幕或误登记补色
+        checkStop();
+        if (result != null) {
+          bytes = result;
+        } else {
+          // 无论因快滑淘汰、低内存回收还是单次推理异常返回 null：
+          // 1) 立刻从 Flutter ImageCache 驱逐，绝不把黑白原图永久封死在内存缓存；
+          // 2) 登记到自动补色列表，队列空闲或滑回附近时自动补色并无闪烁替换已挂载的黑白帧！
           scheduleMicrotask(() {
             PaintingBinding.instance.imageCache.evict(this);
           });

@@ -29,6 +29,16 @@ class ColorizationModelManager {
   /// 自选外部模型的落盘文件名（独立槽位，不覆盖变体模型）。
   static const customModelFileName = 'custom_model.onnx';
 
+  /// SAM 2.1 语义增强编码器（MatMul INT8 逐通道量化，仅 29.1MB，供 MLC-v6 精准分离身体/裤子/腿）
+  static const samModelFileName = 'v6_sam_encoder_int8.onnx';
+  static const int samMinSize = 20 * 1024 * 1024;
+  static const List<String> _samUrls = [
+    'https://gh-proxy.com/https://github.com/wu-learn/Venera-SSR-fixed/releases/download/v2.1.5-fixed/v6_sam_encoder_int8.onnx',
+    'https://ghfast.top/https://github.com/wu-learn/Venera-SSR-fixed/releases/download/v2.1.5-fixed/v6_sam_encoder_int8.onnx',
+    'https://github.com/wu-learn/Venera-SSR-fixed/releases/download/v2.1.5-fixed/v6_sam_encoder_int8.onnx',
+    'https://hf-mirror.com/sharky172/manga-light-colorizer/resolve/main/models/v6_sam_encoder.onnx',
+  ];
+
   /// 已被淘汰的旧模型/坏算子 FP16 文件名（启动时自动清理释放手机空间）
   static const List<String> _legacyModelFiles = [
     'deoldify_artistic.onnx',
@@ -252,6 +262,10 @@ class ColorizationModelManager {
   /// 内存热缓存：避免每翻一页重复走 getApplicationSupportDirectory + SharedPreferences + File.stat
   static String? _cachedSupportDir;
   static final Map<String, (String, String, String)?> _resolvedCache = {};
+  static bool _samPathResolved = false;
+  static String? _cachedSamPath;
+  static bool _isSamDownloading = false;
+  static double _samDownloadProgress = 0.0;
 
   static Future<String> _getSupportDirPath() async {
     if (_cachedSupportDir != null) return _cachedSupportDir!;
@@ -262,6 +276,93 @@ class ColorizationModelManager {
 
   static void invalidateResolveCache() {
     _resolvedCache.clear();
+    _samPathResolved = false;
+    _cachedSamPath = null;
+  }
+
+  /// 解析本地 SAM 2.1 语义编码器路径（已下载则返回真实路径，否则返回 null；内存热缓存 <0.01ms）
+  static Future<String?> resolveSamModelPath() async {
+    if (_samPathResolved) return _cachedSamPath;
+    final dirPath = await _getSupportDirPath();
+    final f = File(path.join(dirPath, samModelFileName));
+    if (await f.exists() && await f.length() > samMinSize) {
+      _cachedSamPath = f.path;
+    } else {
+      _cachedSamPath = null;
+    }
+    _samPathResolved = true;
+    return _cachedSamPath;
+  }
+
+  static Future<bool> get isSamModelDownloaded async =>
+      (await resolveSamModelPath()) != null;
+
+  static bool get isSamDownloading => _isSamDownloading;
+  static double get samDownloadProgress => _samDownloadProgress;
+
+  /// 下载 SAM 2.1 语义增强编码器（29.1MB INT8，含国内镜像 + HF 官方 FP32 兜底）
+  static Future<void> downloadSamModel({
+    void Function(double progress)? onProgress,
+    void Function(String status)? onStatus,
+  }) async {
+    if (_isSamDownloading) {
+      throw Exception('SAM 语义包正在下载中');
+    }
+    final dirPath = await _getSupportDirPath();
+    final targetPath = path.join(dirPath, samModelFileName);
+    final tempPath = '$targetPath.tmp';
+    final tempFile = File(tempPath);
+
+    _isSamDownloading = true;
+    _samDownloadProgress = 0.0;
+    try {
+      if (await tempFile.exists()) {
+        await tempFile.delete();
+      }
+      Exception? lastError;
+      for (int i = 0; i < _samUrls.length; i++) {
+        final url = _samUrls[i];
+        onStatus?.call('尝试镜像 ${i + 1}/${_samUrls.length}...');
+        try {
+          await _downloadWithResume(url, tempPath, (received, total) {
+            _samDownloadProgress = total > 0 ? received / total : 0.0;
+            onProgress?.call(_samDownloadProgress);
+          });
+          final downloaded = await File(tempPath).length();
+          if (downloaded > samMinSize) {
+            await File(tempPath).rename(targetPath);
+            _cachedSamPath = targetPath;
+            _samPathResolved = true;
+            _samDownloadProgress = 1.0;
+            onStatus?.call('下载完成');
+            return;
+          }
+          await File(tempPath).delete();
+        } catch (e) {
+          lastError = e is Exception ? e : Exception(e.toString());
+          onStatus?.call('镜像 ${i + 1} 失败，切换下一个...');
+          if (await tempFile.exists()) {
+            await tempFile.delete();
+          }
+        }
+      }
+      throw lastError ?? Exception('所有 SAM 语义包镜像均下载失败');
+    } finally {
+      _isSamDownloading = false;
+    }
+  }
+
+  /// 删除 SAM 2.1 语义增强编码器以释放空间
+  static Future<void> clearSamModel() async {
+    final dirPath = await _getSupportDirPath();
+    for (final suffix in const ['', '.tmp', '.bak']) {
+      final f = File(path.join(dirPath, '$samModelFileName$suffix'));
+      if (await f.exists()) {
+        await f.delete();
+      }
+    }
+    _cachedSamPath = null;
+    _samPathResolved = true;
   }
 
   /// 解析实际生效的 (modelPath, modelType, variantId)（支持单本覆盖；内存热缓存命中 <0.01ms）
@@ -515,6 +616,10 @@ class ColorizationModelManager {
       if (response.statusCode != HttpStatus.ok &&
           response.statusCode != HttpStatus.partialContent) {
         throw Exception('HTTP ${response.statusCode}');
+      }
+      final ct = response.headers.contentType?.mimeType.toLowerCase() ?? '';
+      if (ct.contains('text/html')) {
+        throw Exception('Mirror returned HTML instead of ONNX');
       }
 
       final contentLength = response.contentLength;

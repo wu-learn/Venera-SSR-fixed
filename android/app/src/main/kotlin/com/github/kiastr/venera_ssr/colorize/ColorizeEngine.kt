@@ -4,6 +4,7 @@ import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.graphics.Bitmap
+import java.io.File
 import org.opencv.core.Core
 import org.opencv.core.CvType
 import org.opencv.core.Mat
@@ -131,6 +132,8 @@ class ColorizeEngine {
         val skinCard: FloatArray? = null,
         val palette: CoverPalette? = null,
         val pageKey: String? = null,
+        /** 可选 SAM 2.1 语义编码器 .onnx 路径（非空且文件存在时启用真实语义分割，精准分离身体/裤子/腿） */
+        val samModelPath: String? = null,
     )
 
     /**
@@ -176,23 +179,37 @@ class ColorizeEngine {
 
             var relColored = 0
             var vivid = 0
-            for (i in 0 until n) {
-                val a = buf[i * 3 + 1]
-                val b = buf[i * 3 + 2]
-                val absC2 = a * a + b * b
-                val da = a - meanA
-                val db = b - meanB
-                val relC2 = da * da + db * db
-                if (absC2 > 196.0f && relC2 > 196.0f) { // 绝对与相对彩度均 > 14
-                    relColored++
-                    if (relC2 > 484.0f) { // 相对彩度 > 22
-                        vivid++
+            var innerTotal = 0
+            var innerRelColored = 0
+            var innerVivid = 0
+            for (y in 0 until 128) {
+                val inY = y in 19..108
+                for (x in 0 until 128) {
+                    val i = y * 128 + x
+                    val a = buf[i * 3 + 1]
+                    val b = buf[i * 3 + 2]
+                    val absC2 = a * a + b * b
+                    val da = a - meanA
+                    val db = b - meanB
+                    val relC2 = da * da + db * db
+                    val isInner = inY && (x in 19..108)
+                    if (isInner) innerTotal++
+                    if (absC2 > 196.0f && relC2 > 196.0f) { // 绝对与相对彩度均 > 14
+                        relColored++
+                        if (isInner) innerRelColored++
+                        if (relC2 > 484.0f) { // 相对彩度 > 22
+                            vivid++
+                            if (isInner) innerVivid++
+                        }
                     }
                 }
             }
             val relFrac = relColored.toDouble() / n.toDouble()
             val vividFrac = vivid.toDouble() / n.toDouble()
-            return relFrac > 0.14 && vividFrac > 0.04
+            val innerRelFrac = innerRelColored.toDouble() / maxOf(1, innerTotal).toDouble()
+            val innerVividFrac = innerVivid.toDouble() / maxOf(1, innerTotal).toDouble()
+            // 同时校验全图与画面核心 70% 区域：彻底防止边角彩色汉化组 Logo/广告横幅把黑白页误判成彩页跳过
+            return relFrac > 0.16 && vividFrac > 0.05 && innerRelFrac > 0.12 && innerVividFrac > 0.03
         } catch (_: Throwable) {
             return false
         } finally {
@@ -843,14 +860,42 @@ class ColorizeEngine {
             val h = grayU8.height()
             val w = grayU8.width()
             val longSide = params.longSide.coerceIn(320, 768)
-            val cacheKey = params.pageKey?.let { "$it|$modelPath|mlc_v6|$longSide" }
+            val samPath = params.samModelPath?.takeIf { it.isNotEmpty() && File(it).exists() }
+            val samSession: OrtSession? = if (samPath != null) {
+                try {
+                    modelManager.getAuxSession(samPath)
+                } catch (_: Throwable) {
+                    null
+                }
+            } else {
+                // 关闭 SAM 时释放闲置的辅助编码器会话，回收内存
+                modelManager.releaseAux()
+                null
+            }
+            val useSam = samSession != null
+            val samTag = if (useSam) "sam1" else "sam0"
+            val effSide = if (useSam) 512 else longSide
+            val cacheKey = params.pageKey?.let { "$it|$modelPath|mlc_v6|$samTag|$effSide" }
 
             val rawPred: RawPred = (if (cacheKey != null) synchronized(rawPredCache) { rawPredCache[cacheKey] } else null)
                 ?: run {
-                    val predMat = if (h > w * 2.2) {
-                        inferMlcV6TallStrip(grayU8, session, longSide)
+                    // 抬高长条漫阈值到 2.6（覆盖 920×2000 等双格竖图单次直出，仅真正超长韩漫才分块）
+                    val predMat = if (h > w * 2.6) {
+                        inferMlcV6TallStrip(grayU8, session, samSession, effSide)
+                    } else if (useSam || effSide >= 512) {
+                        // 对齐 MLC-v6 官方训练原尺寸（512×512 无白边正方形，640 挡走 640×640）：
+                        // 与 SAM 2.1 的 1024×1024 特征逐像素对齐，彻底解决补白边导致的裸腿/短裤混淆！
+                        val sq = if (useSam) 512 else if (effSide > 576) 640 else 512
+                        val resized = Mat()
+                        Imgproc.resize(grayU8, resized, Size(sq.toDouble(), sq.toDouble()), 0.0, 0.0, Imgproc.INTER_AREA)
+                        try {
+                            inferMlcV6Single(resized, session, samSession)
+                        } finally {
+                            resized.release()
+                        }
                     } else {
-                        val (bw, bh) = fixedBucket(w, h, longSide)
+                        // 极速 384 挡（无 SAM）：走 288×384 固定桶追求最快出图
+                        val (bw, bh) = fixedBucket(w, h, effSide)
                         val scale = minOf(bw.toDouble() / w.toDouble(), bh.toDouble() / h.toDouble())
                         val cw = maxOf(1, (w * scale).roundToInt()).coerceAtMost(bw)
                         val ch = maxOf(1, (h * scale).roundToInt()).coerceAtMost(bh)
@@ -860,7 +905,7 @@ class ColorizeEngine {
                         Core.copyMakeBorder(resized, padded, 0, bh - ch, 0, bw - cw, Core.BORDER_CONSTANT, Scalar(255.0))
                         resized.release()
                         val outPad = try {
-                            inferMlcV6Single(padded, session)
+                            inferMlcV6Single(padded, session, null)
                         } finally {
                             padded.release()
                         }
@@ -898,7 +943,11 @@ class ColorizeEngine {
         }
     }
 
-    private fun inferMlcV6Single(grayResizedU8: Mat, session: OrtSession): Mat {
+    private fun inferMlcV6Single(
+        grayResizedU8: Mat,
+        session: OrtSession,
+        samSession: OrtSession?,
+    ): Mat {
         ensureMlcZeroTensors()
         val ch = grayResizedU8.height()
         val cw = grayResizedU8.width()
@@ -912,36 +961,88 @@ class ColorizeEngine {
         }
         lBuf.rewind()
 
-        val tL = OnnxTensor.createTensor(env, lBuf, longArrayOf(1L, 1L, ch.toLong(), cw.toLong()))
-        val inputs = HashMap<String, OnnxTensor>(4)
-        inputs["L_bw"] = tL
-        inputs["sam_level0"] = mlcZeroSam0!!
-        inputs["sam_level1"] = mlcZeroSam1!!
-        inputs["wd14_embedding"] = mlcZeroWd14!!
+        var samResults: OrtSession.Result? = null
+        var tSamIn: OnnxTensor? = null
+        var tL: OnnxTensor? = null
+        var genResults: OrtSession.Result? = null
+        try {
+            val sam0Tensor: OnnxTensor
+            val sam1Tensor: OnnxTensor
+            if (samSession != null) {
+                // 提取 SAM 2.1 语义特征：将当前灰度图放大到 1024×1024 三通道 [0,1] 喂给 29MB INT8 编码器
+                val samGray = Mat()
+                Imgproc.resize(grayResizedU8, samGray, Size(1024.0, 1024.0), 0.0, 0.0, Imgproc.INTER_LINEAR)
+                val samPixels = 1024 * 1024
+                val samBytes = ByteArray(samPixels)
+                samGray.get(0, 0, samBytes)
+                samGray.release()
 
-        val results = session.run(inputs)
-        val outBuf = (results.get(0) as OnnxTensor).floatBuffer
-        val outRgb = ImageUtils.nchwToHwcMat(outBuf, 3, ch, cw) // [-1, 1]
-        tL.close()
-        results.close()
+                val lut = u8ToFloatLut
+                val samBuf = FloatBuffer.allocate(3 * samPixels)
+                val plane = FloatArray(samPixels)
+                for (i in 0 until samPixels) {
+                    plane[i] = lut[samBytes[i].toInt() and 0xFF]
+                }
+                samBuf.put(plane)
+                samBuf.put(plane)
+                samBuf.put(plane)
+                samBuf.rewind()
 
-        Core.add(outRgb, Scalar(1.0, 1.0, 1.0), outRgb)
-        Core.multiply(outRgb, Scalar(0.5, 0.5, 0.5), outRgb)
-        Core.min(outRgb, Scalar(1.0, 1.0, 1.0), outRgb)
-        Core.max(outRgb, Scalar(0.0, 0.0, 0.0), outRgb)
-        return outRgb
+                tSamIn = OnnxTensor.createTensor(env, samBuf, longArrayOf(1L, 3L, 1024L, 1024L))
+                val samInputName = samSession.inputNames.iterator().next()
+                samResults = samSession.run(Collections.singletonMap(samInputName, tSamIn))
+                tSamIn.close(); tSamIn = null
+                sam0Tensor = samResults.get(0) as OnnxTensor
+                sam1Tensor = samResults.get(1) as OnnxTensor
+            } else {
+                sam0Tensor = mlcZeroSam0!!
+                sam1Tensor = mlcZeroSam1!!
+            }
+
+            tL = OnnxTensor.createTensor(env, lBuf, longArrayOf(1L, 1L, ch.toLong(), cw.toLong()))
+            val inputs = HashMap<String, OnnxTensor>(4)
+            inputs["L_bw"] = tL
+            inputs["sam_level0"] = sam0Tensor
+            inputs["sam_level1"] = sam1Tensor
+            inputs["wd14_embedding"] = mlcZeroWd14!!
+
+            genResults = session.run(inputs)
+            val outBuf = (genResults.get(0) as OnnxTensor).floatBuffer
+            val outRgb = ImageUtils.nchwToHwcMat(outBuf, 3, ch, cw) // [-1, 1]
+
+            Core.add(outRgb, Scalar(1.0, 1.0, 1.0), outRgb)
+            Core.multiply(outRgb, Scalar(0.5, 0.5, 0.5), outRgb)
+            Core.min(outRgb, Scalar(1.0, 1.0, 1.0), outRgb)
+            Core.max(outRgb, Scalar(0.0, 0.0, 0.0), outRgb)
+            return outRgb
+        } finally {
+            try { genResults?.close() } catch (_: Throwable) {}
+            try { tL?.close() } catch (_: Throwable) {}
+            try { samResults?.close() } catch (_: Throwable) {}
+            try { tSamIn?.close() } catch (_: Throwable) {}
+        }
     }
 
-    private fun inferMlcV6TallStrip(grayU8: Mat, session: OrtSession, longSide: Int): Mat {
+    private fun inferMlcV6TallStrip(
+        grayU8: Mat,
+        session: OrtSession,
+        samSession: OrtSession?,
+        longSide: Int,
+    ): Mat {
         val h = grayU8.height()
         val w = grayU8.width()
-        val (bw, bh) = fixedBucket(w, w * 2, longSide) // 固定竖桶 (384, 512)
-        // 长条漫低分高度封顶 1280（省一半峰值内存与后处理耗时，高分墨线仍由 compositeHfMultiply 满分辨率还原）
+        val useSq = samSession != null || longSide >= 512
+        val sq = if (samSession != null) 512 else if (longSide > 576) 640 else 512
+        val (bw, bh) = if (useSq) Pair(sq, sq) else fixedBucket(w, w * 2, longSide)
+        // 长条漫低分高度封顶 1280，且单页最多分 6 块，彻底杜绝超长条漫拆出 20+ 块堵死上色队列！
         val chTotal = minOf(1280, maxOf(bh, (h.toDouble() * bw / w).roundToInt()))
         val accum = FloatArray(chTotal * bw * 3)
         val weight = FloatArray(chTotal)
 
-        val tileHOrig = maxOf(w, (w * (bh.toDouble() / bw)).roundToInt())
+        val maxTiles = 6
+        val baseTileH = maxOf(w, (w * 1.45).roundToInt())
+        val minStepForCap = (h + maxTiles - 1) / maxTiles
+        val tileHOrig = maxOf(baseTileH, (minStepForCap * 1.18).roundToInt()).coerceAtMost(h)
         val overlapOrig = maxOf(32, (tileHOrig * 0.16).roundToInt())
         val stepOrig = maxOf(64, tileHOrig - overlapOrig)
         var y0 = 0
@@ -949,19 +1050,34 @@ class ColorizeEngine {
             val y1 = minOf(h, y0 + tileHOrig)
             val subH = y1 - y0
             val roi = Mat(grayU8, Rect(0, y0, w, subH))
-            val scale = minOf(bw.toDouble() / w.toDouble(), bh.toDouble() / subH.toDouble())
-            val cw = maxOf(1, (w * scale).roundToInt()).coerceAtMost(bw)
-            val ch = maxOf(1, (subH * scale).roundToInt()).coerceAtMost(bh)
-            val resized = Mat()
-            Imgproc.resize(roi, resized, Size(cw.toDouble(), ch.toDouble()), 0.0, 0.0, Imgproc.INTER_AREA)
-            roi.release()
-            val padded = Mat()
-            Core.copyMakeBorder(resized, padded, 0, bh - ch, 0, bw - cw, Core.BORDER_CONSTANT, Scalar(255.0))
-            resized.release()
-            val outPad = inferMlcV6Single(padded, session)
-            padded.release()
-            val tileRgb = Mat(outPad, Rect(0, 0, cw, ch)).clone()
-            outPad.release()
+            val tileRgb: Mat = if (useSq) {
+                val resized = Mat()
+                Imgproc.resize(roi, resized, Size(sq.toDouble(), sq.toDouble()), 0.0, 0.0, Imgproc.INTER_AREA)
+                roi.release()
+                try {
+                    inferMlcV6Single(resized, session, samSession)
+                } finally {
+                    resized.release()
+                }
+            } else {
+                val scale = minOf(bw.toDouble() / w.toDouble(), bh.toDouble() / subH.toDouble())
+                val cw = maxOf(1, (w * scale).roundToInt()).coerceAtMost(bw)
+                val ch = maxOf(1, (subH * scale).roundToInt()).coerceAtMost(bh)
+                val resized = Mat()
+                Imgproc.resize(roi, resized, Size(cw.toDouble(), ch.toDouble()), 0.0, 0.0, Imgproc.INTER_AREA)
+                roi.release()
+                val padded = Mat()
+                Core.copyMakeBorder(resized, padded, 0, bh - ch, 0, bw - cw, Core.BORDER_CONSTANT, Scalar(255.0))
+                resized.release()
+                val outPad = try {
+                    inferMlcV6Single(padded, session, null)
+                } finally {
+                    padded.release()
+                }
+                val cropped = Mat(outPad, Rect(0, 0, cw, ch)).clone()
+                outPad.release()
+                cropped
+            }
 
             val dstY0 = (y0.toDouble() * chTotal / h).roundToInt().coerceIn(0, chTotal - 1)
             val dstY1 = (y1.toDouble() * chTotal / h).roundToInt().coerceIn(dstY0 + 1, chTotal)
