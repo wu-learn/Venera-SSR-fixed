@@ -25,6 +25,7 @@ class ReaderImageProvider
     this.eid,
     this.page, {
     this.colorRevision = 0,
+    this.pageRevision = 0,
   });
 
   final String imageKey;
@@ -39,6 +40,9 @@ class ReaderImageProvider
 
   /// 上色调色/模型版本号：每次调色或换模型递增，确保 Flutter ImageCache 与 PhotoView 强制重新渲染。
   final int colorRevision;
+
+  /// 单页漏色自动补色版本号：仅当本页补色成功落盘后递增，实现无闪烁黑白→彩色秒切换。
+  final int pageRevision;
 
   /// 稳定的原始页面缓存键（不含 colorRevision，用于命中原生低分预测缓存 ~40ms 瞬时调色）
   String get baseCacheKey => "$imageKey@$sourceKey@$cid@$eid";
@@ -246,7 +250,6 @@ class ReaderImageProvider
         }
         checkStop();
         try {
-          var wasDropped = false;
           final result = await ColorizationService.instance.processImage(
             imageBytes: bytes,
             cacheKey: baseCacheKey,
@@ -255,19 +258,38 @@ class ReaderImageProvider
             priority: 0,
             pageIndex: page,
             readingKey: '$cid@$eid',
-            onDropped: () => wasDropped = true,
           );
           if (result != null) {
             bytes = result;
-          } else if (wasDropped) {
-            // 若因快滑超队列被淘汰，立刻从 Flutter ImageCache 驱逐，
-            // 防止该页被永久缓存成黑白原图，滑回或停稳时可自动重新按顺序上色！
+          } else {
+            // 无论因快滑淘汰、低内存回收还是单次推理异常返回 null：
+            // 1) 立刻从 Flutter ImageCache 驱逐，绝不把黑白原图永久封死在内存缓存；
+            // 2) 登记到自动补色列表，队列空闲或滑回附近时自动补色并无闪烁替换已挂载的黑白帧！
             scheduleMicrotask(() {
               PaintingBinding.instance.imageCache.evict(this);
             });
+            ColorizationService.instance.registerUncoloredFallback(
+              baseCacheKey: baseCacheKey,
+              imageKey: imageKey,
+              sourceKey: sourceKey,
+              cid: cid,
+              eid: eid,
+              pageIndex: page,
+            );
           }
         } catch (e, s) {
           Log.error('ReaderImage', 'Colorization processing error: $e', s);
+          scheduleMicrotask(() {
+            PaintingBinding.instance.imageCache.evict(this);
+          });
+          ColorizationService.instance.registerUncoloredFallback(
+            baseCacheKey: baseCacheKey,
+            imageKey: imageKey,
+            sourceKey: sourceKey,
+            cid: cid,
+            eid: eid,
+            pageIndex: page,
+          );
         }
       }
     }
@@ -281,8 +303,10 @@ class ReaderImageProvider
   }
 
   @override
-  String get key =>
-      colorRevision > 0 ? "$baseCacheKey@c$colorRevision" : baseCacheKey;
+  String get key {
+    if (colorRevision == 0 && pageRevision == 0) return baseCacheKey;
+    return "$baseCacheKey@c$colorRevision@p$pageRevision";
+  }
 
   @override
   bool get enableResize => false;

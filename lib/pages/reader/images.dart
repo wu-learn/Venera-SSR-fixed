@@ -210,6 +210,12 @@ class _GalleryModeState extends State<_GalleryMode>
     }
   }
 
+  void _onPageHealed() {
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
   @override
   void initState() {
     reader = context.reader;
@@ -220,6 +226,7 @@ class _GalleryModeState extends State<_GalleryMode>
       reader.page,
     );
     ColorizationService.instance.revisionNotifier.addListener(_onColorRevisionChanged);
+    ColorizationService.instance.pageHealedNotifier.addListener(_onPageHealed);
     Future.microtask(() {
       if (!mounted) return;
       context.readerScaffold.setFloatingButton(0);
@@ -231,6 +238,7 @@ class _GalleryModeState extends State<_GalleryMode>
   @override
   void dispose() {
     ColorizationService.instance.revisionNotifier.removeListener(_onColorRevisionChanged);
+    ColorizationService.instance.pageHealedNotifier.removeListener(_onPageHealed);
     _preColorizeTimer?.cancel();
     keyRepeatTimer?.cancel();
     controller.dispose();
@@ -762,6 +770,11 @@ class _ContinuousModeState extends State<_ContinuousMode>
     setState(() {});
   }
 
+  void _onPageHealed() {
+    if (!mounted) return;
+    setState(() {});
+  }
+
   @override
   void initState() {
     reader = context.reader;
@@ -771,6 +784,7 @@ class _ContinuousModeState extends State<_ContinuousMode>
       reader.page,
     );
     ColorizationService.instance.revisionNotifier.addListener(_onColorRevisionChanged);
+    ColorizationService.instance.pageHealedNotifier.addListener(_onPageHealed);
     itemPositionsListener.itemPositions.addListener(onPositionChanged);
     cached = List.filled(reader.maxPage + 2, false);
     Future.delayed(
@@ -785,6 +799,7 @@ class _ContinuousModeState extends State<_ContinuousMode>
   @override
   void dispose() {
     ColorizationService.instance.revisionNotifier.removeListener(_onColorRevisionChanged);
+    ColorizationService.instance.pageHealedNotifier.removeListener(_onPageHealed);
     _preColorizeTimer?.cancel();
     itemPositionsListener.itemPositions.removeListener(onPositionChanged);
     super.dispose();
@@ -885,7 +900,7 @@ class _ContinuousModeState extends State<_ContinuousMode>
               'enableColorization',
             ) ==
             true;
-    final ahead = colorizeOn ? math.min(preCacheCount, 2) : preCacheCount;
+    final ahead = colorizeOn ? math.min(preCacheCount, 1) : preCacheCount;
     for (int i = current + 1; i <= current + ahead; i++) {
       if (i <= reader.maxPage && !cached[i]) {
         _preDownloadImage(i, context);
@@ -1326,13 +1341,16 @@ ImageProvider _createImageProviderFromKey(
   int page,
 ) {
   var reader = context.reader;
+  final sk = reader.type.comicSource?.key;
+  final baseKey = '$imageKey@$sk@${reader.cid}@${reader.eid}';
   return ReaderImageProvider(
     imageKey,
-    reader.type.comicSource?.key,
+    sk,
     reader.cid,
     reader.eid,
     page,
     colorRevision: ColorizationService.instance.revision,
+    pageRevision: ColorizationService.instance.healRevisionFor(baseKey),
   );
 }
 
@@ -1384,7 +1402,7 @@ void _preColorizeImage(int page, BuildContext context) {
   var imageKey = reader.images![page - 1];
   unawaited(ColorizationService.instance.prefetchComicPage(
     imageKey: imageKey,
-    sourceKey: reader.type.comicSource?.key ?? sk,
+    sourceKey: reader.type.comicSource?.key,
     cid: cid,
     eid: reader.eid,
     pageIndex: page,

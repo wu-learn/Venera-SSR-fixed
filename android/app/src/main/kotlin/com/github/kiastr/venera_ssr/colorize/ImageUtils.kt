@@ -25,6 +25,16 @@ object ImageUtils {
         return bgr
     }
 
+    /** Bitmap(ARGB_8888) -> OpenCV 单通道灰度 Mat(uint8)，跳过 3 通道 BGR 中间图，省 ~7MB 峰值内存 */
+    fun bitmapToGrayMat(bitmap: Bitmap): Mat {
+        val rgba = Mat()
+        Utils.bitmapToMat(bitmap, rgba)
+        val gray = Mat()
+        Imgproc.cvtColor(rgba, gray, Imgproc.COLOR_RGBA2GRAY)
+        rgba.release()
+        return gray
+    }
+
     /** OpenCV BGR Mat -> Bitmap(ARGB_8888) */
     fun bgrMatToBitmap(bgr: Mat): Bitmap {
         val rgba = Mat()

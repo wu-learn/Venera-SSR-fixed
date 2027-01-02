@@ -31,12 +31,22 @@ class ColorizePlugin : MethodChannel.MethodCallHandler {
 
     companion object {
         const val CHANNEL = "com.github.kiastr.venera_ssr/colorize"
-        private const val MAX_QUEUED_COLORIZE_TASKS = 3
-        private const val MAX_DECODE_PIXELS = 3_500_000L
+        private const val MAX_QUEUED_COLORIZE_TASKS = 6
+        private const val MAX_DECODE_PIXELS = 2_400_000L
+
+        @Volatile
+        private var activeInstance: ColorizePlugin? = null
 
         fun registerWith(context: Context, messenger: BinaryMessenger) {
+            val plugin = ColorizePlugin(context.applicationContext)
+            activeInstance = plugin
             val channel = MethodChannel(messenger, CHANNEL)
-            channel.setMethodCallHandler(ColorizePlugin(context))
+            channel.setMethodCallHandler(plugin)
+        }
+
+        /** 响应系统内存吃紧 / 退后台回调，主动释放缓存与空闲会话避免被系统 LMKD 强杀 */
+        fun onTrimMemory(level: Int) {
+            activeInstance?.handleTrimMemory(level)
         }
     }
 
@@ -100,6 +110,34 @@ class ColorizePlugin : MethodChannel.MethodCallHandler {
 
     constructor(context: Context) {
         this.context = context
+    }
+
+    private fun handleTrimMemory(level: Int) {
+        // 轻度吃紧（RUNNING_LOW=10 / UI_HIDDEN=20）：清低分预测缓存
+        engine.clearRawCache()
+        // 中重度吃紧（RUNNING_CRITICAL=15 / BACKGROUND=40+ / onLowMemory=80）：
+        // 排空未执行的低优预加载并在空闲时释放 ONNX 会话，保命防卡退，下一页按需自动重建
+        if (level == 15 || level >= 40) {
+            val dropped = ArrayList<PrioritizedTask>()
+            synchronized(queueLock) {
+                val iter = taskQueue.iterator()
+                while (iter.hasNext()) {
+                    val t = iter.next()
+                    if (t.isColorize && t.priority > 0 && t.handled.compareAndSet(false, true)) {
+                        iter.remove()
+                        dropped.add(t)
+                    }
+                }
+            }
+            for (d in dropped) {
+                try { d.onDrop?.invoke() } catch (_: Throwable) {}
+            }
+            submitTask(-1) {
+                synchronized(inferenceLock) {
+                    engine.resetSession()
+                }
+            }
+        }
     }
 
     private fun submitTask(
@@ -353,6 +391,16 @@ class ColorizePlugin : MethodChannel.MethodCallHandler {
                 val baos = ByteArrayOutputStream()
                 outBitmap.compress(Bitmap.CompressFormat.JPEG, 92, baos)
                 replySuccess(result, baos.toByteArray())
+            } catch (oom: OutOfMemoryError) {
+                // 捕获 OOM 绝不崩进程：立刻释放缓存与 ORT 会话、提示 GC 并安全返回 null，由 Dart 侧稍后自动补色
+                try { inputBitmap?.recycle() } catch (_: Throwable) {}
+                try { outBitmap?.recycle() } catch (_: Throwable) {}
+                inputBitmap = null; outBitmap = null
+                try {
+                    synchronized(inferenceLock) { engine.resetSession() }
+                } catch (_: Throwable) {}
+                System.gc()
+                replySuccess(result, null)
             } catch (e: Throwable) {
                 replyError(result, "COLORIZE_FAILED", e.message ?: "unknown error")
             } finally {

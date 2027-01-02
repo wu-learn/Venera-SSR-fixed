@@ -265,11 +265,11 @@ class _ReaderState extends State<Reader>
         ) ==
         true;
     if (colorizeOn && App.isAndroid) {
-      // 开启 AI 上色时原生 ONNX 会话已常驻 ~300-450MB，严格限制 Flutter 解码图缓存为 80MB / 20张，
-      // 防止多图连续滑动时与原生内存叠加触发 Android LMK 强杀闪退。
-      PaintingBinding.instance.imageCache.maximumSizeBytes = 80 << 20;
-      PaintingBinding.instance.imageCache.maximumSize = 20;
-      Log.info("Reader", "Colorization active: cap image cache to 80MB / 20 images");
+      // 开启 AI 上色时严格控制 Flutter 解码纹理缓存为 48MB / 10张（足够流畅覆盖当前及邻近页），
+      // 防止 GPU 纹理缓存与原生 ONNX 内存叠加触及 Android LMKD 阈值导致莫名卡退。
+      PaintingBinding.instance.imageCache.maximumSizeBytes = 48 << 20;
+      PaintingBinding.instance.imageCache.maximumSize = 10;
+      Log.info("Reader", "Colorization active: cap image cache to 48MB / 10 images");
       return;
     }
     PaintingBinding.instance.imageCache.maximumSize = 1000;

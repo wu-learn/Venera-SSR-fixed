@@ -34,22 +34,26 @@ class ModelManager(private val env: OrtEnvironment) {
 
         val opts = OrtSession.SessionOptions()
         try {
-            opts.setIntraOpNumThreads(4)
+            val cores = Runtime.getRuntime().availableProcessors()
+            val threads = minOf(4, maxOf(2, cores / 2))
+            opts.setIntraOpNumThreads(threads)
             opts.setInterOpNumThreads(1)
             opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-            // 关闭 memory pattern：防止连续多页推理时原生堆按 shape 不断膨胀触发系统强杀
+            // 关闭 memory pattern 与 BFCArena 囤积：每次推理后立刻归还中间张量内存给系统分配器，
+            // 彻底根治连续翻几十页后原生 RSS 只涨不降触发 Android LMKD 卡退！
             opts.setMemoryPatternOptimization(false)
             opts.addConfigEntry("session.intra_op.allow_spinning", "0")
+            opts.addConfigEntry("session.set_denormal_as_zero", "1")
         } catch (_: Throwable) {
         }
         if (useNnapi) {
             try {
                 opts.addNnapi()
             } catch (_: Exception) {
-                opts.addCPU(true)
+                opts.addCPU(false)
             }
         } else {
-            opts.addCPU(true)
+            opts.addCPU(false)
         }
         val s = env.createSession(modelPath, opts)
         sessions[k] = s

@@ -93,25 +93,155 @@ class ColorizationService {
   /// 单调递增调色/模型版本号：每次调色滑块或切换模型递增，通知阅读器强制重载当前页
   final ValueNotifier<int> revisionNotifier = ValueNotifier<int>(0);
 
+  /// 单页漏色自动补色通知器（格式："$baseCacheKey#$rev"）：仅刷新补色完成的那一页，零闪烁
+  final ValueNotifier<String> pageHealedNotifier = ValueNotifier<String>('');
+
+  final Map<String, int> _pageHealRevisions = {};
+
+  /// 记录因快速滑动淘汰或偶发异常而暂时显示为黑白原图的页面，空闲或滑近时自动补色自愈
+  final Map<String, _PendingHealTarget> _pendingHeals = {};
+  Timer? _autoHealTimer;
+
+  int healRevisionFor(String baseCacheKey) =>
+      _pageHealRevisions[baseCacheKey] ?? 0;
+
   int get revision => revisionNotifier.value;
 
   void bumpRevision() {
+    _pendingHeals.clear();
     revisionNotifier.value = revisionNotifier.value + 1;
+  }
+
+  /// 登记一页暂时回退成黑白原图的页面，队列空闲或滑回附近时自动补色并无闪烁替换
+  void registerUncoloredFallback({
+    required String baseCacheKey,
+    required String imageKey,
+    required String? sourceKey,
+    required String cid,
+    required String eid,
+    required int pageIndex,
+  }) {
+    final existing = _pendingHeals[baseCacheKey];
+    if (existing != null) {
+      if (existing.attempts >= 3) return;
+      _scheduleAutoHeal(delayMs: 320);
+      return;
+    }
+    _pendingHeals[baseCacheKey] = _PendingHealTarget(
+      baseCacheKey: baseCacheKey,
+      imageKey: imageKey,
+      sourceKey: sourceKey,
+      cid: cid,
+      eid: eid,
+      pageIndex: pageIndex,
+      readingKey: '$cid@$eid',
+    );
+    _scheduleAutoHeal(delayMs: 280);
+  }
+
+  void _notifyPageHealed(String baseCacheKey) {
+    final nextRev = (_pageHealRevisions[baseCacheKey] ?? 0) + 1;
+    _pageHealRevisions[baseCacheKey] = nextRev;
+    pageHealedNotifier.value = '$baseCacheKey#$nextRev';
+  }
+
+  void _scheduleAutoHeal({int delayMs = 260}) {
+    if (_pendingHeals.isEmpty) return;
+    _autoHealTimer?.cancel();
+    _autoHealTimer = Timer(Duration(milliseconds: delayMs), () {
+      _runNextAutoHeal();
+    });
+  }
+
+  void _runNextAutoHeal() {
+    if (_pendingHeals.isEmpty) return;
+    if (_runningTasks >= _maxConcurrentTasks || _queue.isNotEmpty) {
+      return;
+    }
+    final now = DateTime.now().millisecondsSinceEpoch;
+    _PendingHealTarget? best;
+    int bestScore = 1 << 30;
+
+    final expiredKeys = <String>[];
+    for (final entry in _pendingHeals.entries) {
+      final t = entry.value;
+      if (_currentReadingKey.isNotEmpty && t.readingKey != _currentReadingKey) {
+        expiredKeys.add(entry.key);
+        continue;
+      }
+      if (t.attempts >= 3) {
+        expiredKeys.add(entry.key);
+        continue;
+      }
+      if (t.inProgress) continue;
+      if (now - t.lastAttemptMs < 1100) continue;
+
+      final delta = t.pageIndex - _currentPage;
+      // 优先补当前正在看的页与紧邻前后 3 页（保证肉眼所见绝无黑白夹杂）
+      final dist = delta.abs();
+      if (dist > 8) continue;
+      final score = delta >= 0 ? delta * 2 : dist * 2 + 1;
+      if (score < bestScore) {
+        bestScore = score;
+        best = t;
+      }
+    }
+    for (final k in expiredKeys) {
+      _pendingHeals.remove(k);
+    }
+    if (best == null) {
+      // 仍有在冷却中的待补页，稍后再试一次
+      if (_pendingHeals.values.any((t) =>
+          !t.inProgress &&
+          t.attempts < 3 &&
+          t.readingKey == _currentReadingKey &&
+          (t.pageIndex - _currentPage).abs() <= 8)) {
+        _scheduleAutoHeal(delayMs: 1200);
+      }
+      return;
+    }
+
+    final target = best;
+    target.inProgress = true;
+    target.attempts++;
+    target.lastAttemptMs = now;
+    unawaited(_executeAutoHeal(target));
+  }
+
+  Future<void> _executeAutoHeal(_PendingHealTarget target) async {
+    try {
+      final ok = await prefetchComicPage(
+        imageKey: target.imageKey,
+        sourceKey: target.sourceKey,
+        cid: target.cid,
+        eid: target.eid,
+        pageIndex: target.pageIndex,
+        forcePriority: (target.pageIndex - _currentPage).abs() <= 2 ? 0 : 1,
+      );
+      if (ok) {
+        _pendingHeals.remove(target.baseCacheKey);
+        _notifyPageHealed(target.baseCacheKey);
+      }
+    } finally {
+      target.inProgress = false;
+      if (_pendingHeals.isNotEmpty) {
+        _scheduleAutoHeal(delayMs: 220);
+      }
+    }
   }
 
   /// 严格单并发进入原生 ORT，彻底避免多张大图 ByteArray 同时压垮内存
   static const int _maxConcurrentTasks = 1;
 
-  /// 有界排队上限：最多缓存 6 个按阅读顺序排队的任务（仅 ~3-5MB 压缩 JPEG，绝不 OOM），
-  /// 保证第 1 → 2 → 3 → 4 页严格依次上色，永不跳页插队。
-  static const int _maxQueuedTasks = 6;
+  /// 有界排队上限：最多缓存 12 个压缩 JPEG 排队任务（< 2MB 内存，避免竖屏预挂载 7-8 页时被误淘汰导致黑白漏页）
+  static const int _maxQueuedTasks = 12;
 
   /// 当前阅读锚点（用于按阅读顺序 anchor → anchor+1 → anchor+2 严格排优先级）
   String _currentReadingKey = '';
   int _currentPage = 1;
 
-  /// 缓存版本号（v10：多画风边缘引导去噪 + 天鹅绒黑锚 + 白边护纸 + 顺序队列）
-  static const String _cacheVersion = 'v10';
+  /// 缓存版本号（v11：修复偏黄/旧扫图黑白页误判彩页导致的永久黑白缓存 + 自动补色自愈）
+  static const String _cacheVersion = 'v11';
 
   int _runningTasks = 0;
   final List<_QueuedColorTask> _queue = [];
@@ -120,16 +250,20 @@ class ColorizationService {
   void updateReadingPosition(String readingKey, int page) {
     final normalizedPage = page < 1 ? 1 : page;
     if (_currentReadingKey.isNotEmpty && _currentReadingKey != readingKey) {
-      // 切换漫画或章节：立刻丢弃旧章节尚未执行的任务
+      // 切换漫画或章节：立刻丢弃旧章节尚未执行的任务与旧章节补色记录
       for (int i = _queue.length - 1; i >= 0; i--) {
         if (_queue[i].readingKey != readingKey) {
           _queue.removeAt(i).drop();
         }
       }
+      _pendingHeals.removeWhere((_, v) => v.readingKey != readingKey);
     }
     _currentReadingKey = readingKey;
     _currentPage = normalizedPage;
     _sortQueue();
+    if (_pendingHeals.isNotEmpty) {
+      _scheduleAutoHeal(delayMs: 220);
+    }
   }
 
   /// 取消所有尚未执行的后台低优先级预上色任务（滑动/调色/切章时调用，释放内存）
@@ -498,6 +632,7 @@ class ColorizationService {
 
     final cached = await _getFromCache(fullKey);
     if (cached != null) {
+      _pendingHeals.remove(cacheKey);
       return cached;
     }
 
@@ -529,6 +664,7 @@ class ColorizationService {
           );
           if (result != null) {
             await _saveToCache(fullKey, result);
+            _pendingHeals.remove(cacheKey);
           }
           return result;
         } catch (e, s) {
@@ -551,29 +687,31 @@ class ColorizationService {
     return future;
   }
 
-  /// 后台低优先级顺序预上色下一页（严格排在当前可见页之后，绝不跳页抢占，提前写盘提速）
-  Future<void> prefetchComicPage({
+  /// 后台预上色或补色指定页（返回是否成功产出上色结果）
+  Future<bool> prefetchComicPage({
     required String imageKey,
     required String? sourceKey,
     required String cid,
     required String eid,
     int pageIndex = 0,
+    int forcePriority = 1,
   }) async {
     try {
       final readingKey = '$cid@$eid';
-      // 若高优可见页队列已接近上限，暂不塞入低优预加载，保证零卡顿
-      final pendingHigh = _queue.where((q) => q.priority == 0).length;
-      if (pendingHigh >= 3) return;
+      if (forcePriority > 0) {
+        final pendingHigh = _queue.where((q) => q.priority == 0).length;
+        if (pendingHigh >= 3) return false;
+      }
       final settingSk =
           (sourceKey == null || sourceKey.isEmpty) ? 'local' : sourceKey;
       if (appdata.settings.getReaderSetting(
               cid, settingSk, 'enableColorization') !=
           true) {
-        return;
+        return false;
       }
       final params = ColorizationParams.forComic(cid, settingSk);
       if (!await checkModelAvailable(variantOverride: params.variantOverride)) {
-        return;
+        return false;
       }
       final pageKey = '$imageKey@$sourceKey@$cid@$eid';
       Uint8List? rawBytes;
@@ -592,24 +730,25 @@ class ColorizationService {
           }
         }
       }
-      if (rawBytes == null || rawBytes.isEmpty) return;
+      if (rawBytes == null || rawBytes.isEmpty) return false;
 
       CoverPalette? palette = getCachedPalette(cid, settingSk);
       if (palette == null && params.stylePreset == 'cover') {
         palette = await paletteForComic(cid, settingSk);
       }
 
-      await processImage(
+      final res = await processImage(
         imageBytes: rawBytes,
         cacheKey: pageKey,
         params: params,
         palette: palette,
-        priority: 1, // 低优先级，严格排在同页及更早未完可见页之后
+        priority: forcePriority,
         pageIndex: pageIndex,
         readingKey: readingKey,
       );
+      return res != null;
     } catch (_) {
-      // 后台预加载失败静默忽略
+      return false;
     }
   }
 
@@ -657,7 +796,14 @@ class ColorizationService {
   }
 
   void _nextTask() {
-    if (_runningTasks >= _maxConcurrentTasks || _queue.isEmpty) return;
+    if (_runningTasks >= _maxConcurrentTasks) return;
+    if (_queue.isEmpty) {
+      // 队列空闲后立刻检查是否有漏色黑白页需要自动补色
+      if (_pendingHeals.isNotEmpty) {
+        _scheduleAutoHeal(delayMs: 180);
+      }
+      return;
+    }
     _sortQueue();
     final next = _queue.removeAt(0);
     next.run();
@@ -739,4 +885,27 @@ class _QueuedColorTask {
     _dropped = true;
     onDrop();
   }
+}
+
+class _PendingHealTarget {
+  final String baseCacheKey;
+  final String imageKey;
+  final String? sourceKey;
+  final String cid;
+  final String eid;
+  final int pageIndex;
+  final String readingKey;
+  int attempts = 0;
+  int lastAttemptMs = 0;
+  bool inProgress = false;
+
+  _PendingHealTarget({
+    required this.baseCacheKey,
+    required this.imageKey,
+    required this.sourceKey,
+    required this.cid,
+    required this.eid,
+    required this.pageIndex,
+    required this.readingKey,
+  });
 }
