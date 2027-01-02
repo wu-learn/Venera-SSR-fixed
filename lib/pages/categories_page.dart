@@ -200,6 +200,7 @@ class _CategoryPage extends StatelessWidget {
       }
     }
     return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 24),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: children,
@@ -208,40 +209,100 @@ class _CategoryPage extends StatelessWidget {
   }
 
   Widget buildTitle(String title) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 10, 5, 10),
-      child: Text(
-        title.tl,
-        style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w500),
-      ),
+    return Builder(
+      builder: (context) {
+        final cs = Theme.of(context).colorScheme;
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(2, 12, 4, 10),
+          child: Row(
+            children: [
+              Container(
+                width: 3.5,
+                height: 15,
+                decoration: BoxDecoration(
+                  color: cs.primary,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                title.tl,
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                  color: cs.onSurface,
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 
   Widget buildTitleWithRefresh(String title, void Function() onRefresh) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 10, 5, 10),
-      child: Row(
-        children: [
-          Text(
-            title.tl,
-            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w500),
+    return Builder(
+      builder: (context) {
+        final cs = Theme.of(context).colorScheme;
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(2, 10, 0, 8),
+          child: Row(
+            children: [
+              Container(
+                width: 3.5,
+                height: 15,
+                decoration: BoxDecoration(
+                  color: cs.primary,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                title.tl,
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                  color: cs.onSurface,
+                ),
+              ),
+              const Spacer(),
+              IconButton(
+                onPressed: onRefresh,
+                icon: const Icon(Icons.refresh_rounded, size: 20),
+              ),
+            ],
           ),
-          const Spacer(),
-          IconButton(onPressed: onRefresh, icon: const Icon(Icons.refresh)),
-        ],
-      ),
+        );
+      },
     );
   }
 
   Widget buildTags(List<CategoryItem> categories) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(10, 0, 10, 16),
-      child: Wrap(
-        children: List<Widget>.generate(
-          categories.length,
-          (index) => buildCategory(categories[index]),
-        ),
-      ),
+    return Builder(
+      builder: (context) {
+        final cs = Theme.of(context).colorScheme;
+        return Container(
+          width: double.infinity,
+          margin: const EdgeInsets.only(bottom: 10),
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: cs.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: cs.outlineVariant.withValues(alpha: 0.34),
+              width: 0.6,
+            ),
+          ),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: List<Widget>.generate(
+              categories.length,
+              (index) => buildCategory(categories[index]),
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -253,24 +314,29 @@ class _CategoryPage extends StatelessWidget {
   }
 
   Widget buildTag(String label, VoidCallback onClick) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
-      child: Builder(
-        builder: (context) {
-          return Material(
-            borderRadius: const BorderRadius.all(Radius.circular(8)),
-            color: context.colorScheme.primaryContainer.toOpacity(0.72),
-            child: InkWell(
-              borderRadius: const BorderRadius.all(Radius.circular(8)),
-              onTap: onClick,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                child: Text(label),
+    return Builder(
+      builder: (context) {
+        final cs = context.colorScheme;
+        return Material(
+          borderRadius: BorderRadius.circular(20),
+          color: cs.surfaceContainer,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(20),
+            onTap: onClick,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+              child: Text(
+                label,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                  color: cs.onSurface,
+                ),
               ),
             ),
-          );
-        },
-      ),
+          ),
+        );
+      },
     );
   }
 

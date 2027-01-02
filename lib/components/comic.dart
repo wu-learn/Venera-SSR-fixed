@@ -134,10 +134,6 @@ class ComicTile extends StatelessWidget {
   Widget build(BuildContext context) {
     var type = appdata.settings['comicDisplayMode'];
 
-    Widget child = type == 'detailed'
-        ? _buildDetailedMode(context)
-        : _buildBriefMode(context);
-
     var isFavorite = appdata.settings['showFavoriteStatusOnTile']
         ? LocalFavoritesManager()
             .isExist(comic.id, ComicType(comic.sourceKey.hashCode))
@@ -148,6 +144,10 @@ class ComicTile extends StatelessWidget {
     if (history?.page == 0) {
       history!.page = 1;
     }
+
+    Widget child = type == 'detailed'
+        ? _buildDetailedMode(context)
+        : _buildBriefMode(context, history: history);
 
     if (!isFavorite && history == null) {
       return child;
@@ -162,12 +162,12 @@ class ComicTile extends StatelessWidget {
           left: type == 'detailed' ? 22 : 12,
           top: type == 'detailed' ? 14 : 12,
           child: Container(
-            height: 22,
+            height: 20,
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(7),
+              borderRadius: BorderRadius.circular(6),
               boxShadow: [
                 BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.18),
+                  color: Colors.black.withValues(alpha: 0.22),
                   blurRadius: 4,
                   offset: const Offset(0, 1),
                 ),
@@ -178,20 +178,20 @@ class ComicTile extends StatelessWidget {
               children: [
                 if (isFavorite)
                   Container(
-                    height: 22,
-                    width: 22,
+                    height: 20,
+                    width: 20,
                     color: const Color(0xFF16A34A).withValues(alpha: 0.90),
                     child: const Icon(
                       Icons.bookmark_rounded,
-                      size: 14,
+                      size: 13,
                       color: Colors.white,
                     ),
                   ),
                 if (history != null)
                   Container(
-                    height: 22,
-                    color: const Color(0xFF0F172A).withValues(alpha: 0.82),
-                    constraints: const BoxConstraints(minWidth: 22),
+                    height: 20,
+                    color: const Color(0xFF0B0F19).withValues(alpha: 0.80),
+                    constraints: const BoxConstraints(minWidth: 20),
                     padding: const EdgeInsets.symmetric(horizontal: 5),
                     child: CustomPaint(
                       painter:
@@ -293,28 +293,109 @@ class ComicTile extends StatelessWidget {
     });
   }
 
-  Widget _buildBriefMode(BuildContext context) {
+  Widget _buildBriefMode(BuildContext context, {History? history}) {
     final cs = context.colorScheme;
+    final double? readProgress = (history != null &&
+            history.maxPage != null &&
+            history.maxPage! > 0)
+        ? (history.page / history.maxPage!).clamp(0.04, 1.0)
+        : null;
     return LayoutBuilder(
       builder: (context, constraints) {
+        final subtitle = comic.subtitle?.replaceAll('\n', '').trim();
+        final rawMeta = comic.description.isNotEmpty
+            ? comic.description.split('|').first.trim()
+            : (subtitle?.isNotEmpty == true ? subtitle : null);
+        final metaFont = constraints.maxWidth < 80
+            ? 8.5
+            : constraints.maxWidth < 150
+                ? 10.0
+                : 11.0;
+
+        Widget coverStack = Stack(
+          fit: StackFit.expand,
+          children: [
+            buildImage(context),
+            // 底部柔和渐变暗角（B漫 / Kotatsu 风格）：让页数/标签自然融入封面，告别生硬黑方框
+            if (rawMeta != null || readProgress != null)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                height: 44,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        Colors.transparent,
+                        Colors.black.withValues(alpha: 0.72),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            if (rawMeta != null)
+              Positioned(
+                left: 7,
+                right: 7,
+                bottom: readProgress != null ? 8 : 6,
+                child: Text(
+                  rawMeta,
+                  style: TextStyle(
+                    fontWeight: FontWeight.w600,
+                    fontSize: metaFont,
+                    color: Colors.white.withValues(alpha: 0.94),
+                    shadows: const [
+                      Shadow(color: Colors.black54, blurRadius: 3),
+                    ],
+                  ),
+                  textAlign: TextAlign.right,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            // 封面底边内置 3px 阅读进度条（一目了然看到读到哪儿）
+            if (readProgress != null)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                height: 3.2,
+                child: Stack(
+                  children: [
+                    Container(color: Colors.white.withValues(alpha: 0.24)),
+                    FractionallySizedBox(
+                      widthFactor: readProgress,
+                      child: Container(color: cs.primary),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        );
+
         Widget image = Container(
           decoration: BoxDecoration(
             color: cs.surfaceContainerHighest,
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(11),
             border: Border.all(
-              color: cs.outlineVariant.withValues(alpha: 0.38),
-              width: 0.6,
+              color: cs.outlineVariant.withValues(alpha: 0.30),
+              width: 0.5,
             ),
             boxShadow: [
               BoxShadow(
-                color: Colors.black.withValues(alpha: 0.08),
+                color: Colors.black.withValues(
+                  alpha: context.isDarkMode ? 0.28 : 0.08,
+                ),
                 blurRadius: 8,
                 offset: const Offset(0, 3),
               ),
             ],
           ),
           clipBehavior: Clip.antiAlias,
-          child: buildImage(context),
+          child: coverStack,
         );
 
         if (heroID != null) {
@@ -325,81 +406,16 @@ class ComicTile extends StatelessWidget {
         }
 
         return InkWell(
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(13),
           onTap: _onTap,
           onLongPress: enableLongPressed ? () => _onLongPressed(context) : null,
           onSecondaryTapDown: (detail) => onSecondaryTap(detail, context),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Expanded(
-                child: Stack(
-                  children: [
-                    Positioned.fill(
-                      child: image,
-                    ),
-                    Align(
-                      alignment: Alignment.bottomRight,
-                      child: (() {
-                        final subtitle =
-                            comic.subtitle?.replaceAll('\n', '').trim();
-                        final text = comic.description.isNotEmpty
-                            ? comic.description.split('|').join('\n')
-                            : (subtitle?.isNotEmpty == true ? subtitle : null);
-                        final fortSize = constraints.maxWidth < 80
-                            ? 8.5
-                            : constraints.maxWidth < 150
-                                ? 10.0
-                                : 11.0;
-
-                        if (text == null) {
-                          return const SizedBox();
-                        }
-
-                        var children = <Widget>[];
-                        var lines = text.split('\n');
-                        lines.removeWhere((e) => e.trim().isEmpty);
-                        if (lines.length > 2) {
-                          lines = lines.sublist(0, 2);
-                        }
-                        for (var line in lines) {
-                          children.add(Container(
-                            margin: const EdgeInsets.fromLTRB(4, 0, 5, 5),
-                            padding: constraints.maxWidth < 80
-                                ? const EdgeInsets.symmetric(horizontal: 4, vertical: 1)
-                                : const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(6),
-                              color: const Color(0xFF0F172A).withValues(alpha: 0.72),
-                            ),
-                            constraints: BoxConstraints(
-                              maxWidth: constraints.maxWidth - 16,
-                            ),
-                            child: Text(
-                              line,
-                              style: TextStyle(
-                                fontWeight: FontWeight.w500,
-                                fontSize: fortSize,
-                                color: Colors.white,
-                              ),
-                              textAlign: TextAlign.right,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ));
-                        }
-                        return Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.end,
-                          children: children,
-                        );
-                      })(),
-                    ),
-                  ],
-                ),
-              ),
+              Expanded(child: image),
               Padding(
-                padding: const EdgeInsets.fromLTRB(3, 6, 3, 0),
+                padding: const EdgeInsets.fromLTRB(2, 6, 2, 0),
                 child: SizedBox(
                   height: 34,
                   child: Text(
@@ -416,7 +432,7 @@ class ComicTile extends StatelessWidget {
                 ),
               ),
             ],
-          ).paddingHorizontal(7).paddingVertical(7),
+          ).paddingHorizontal(6).paddingVertical(6),
         );
       },
     );
@@ -1651,8 +1667,17 @@ class _SMClipper extends CustomClipper<Rect> {
 }
 
 class SimpleComicTile extends StatelessWidget {
-  const SimpleComicTile(
-      {super.key, required this.comic, this.onTap, this.withTitle = false, this.heroID});
+  const SimpleComicTile({
+    super.key,
+    required this.comic,
+    this.onTap,
+    this.withTitle = false,
+    this.heroID,
+    this.width = 108,
+    this.height = 152,
+    this.progress,
+    this.badgeText,
+  });
 
   final Comic comic;
 
@@ -1662,11 +1687,20 @@ class SimpleComicTile extends StatelessWidget {
 
   final int? heroID;
 
+  final double width;
+
+  final double height;
+
+  final double? progress;
+
+  final String? badgeText;
+
   @override
   Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
     var image = _findImageProvider(comic);
 
-    Widget child = image == null
+    Widget imgWidget = image == null
         ? const SizedBox()
         : AnimatedImage(
             image: image,
@@ -1676,26 +1710,81 @@ class SimpleComicTile extends StatelessWidget {
             filterQuality: FilterQuality.medium,
           );
 
-    child = Container(
-      width: 102,
-      height: 144,
+    Widget child = Container(
+      width: width,
+      height: height,
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(12),
-        color: Theme.of(context).colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(11),
+        color: cs.surfaceContainerHighest,
         border: Border.all(
-          color: Theme.of(context).colorScheme.outlineVariant.withValues(alpha: 0.36),
+          color: cs.outlineVariant.withValues(alpha: 0.30),
           width: 0.5,
         ),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.08),
-            blurRadius: 6,
-            offset: const Offset(0, 2),
+            color: Colors.black.withValues(
+              alpha: context.isDarkMode ? 0.28 : 0.08,
+            ),
+            blurRadius: 8,
+            offset: const Offset(0, 3),
           ),
         ],
       ),
       clipBehavior: Clip.antiAlias,
-      child: child,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          imgWidget,
+          if (badgeText != null || progress != null)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              height: 40,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Colors.transparent,
+                      Colors.black.withValues(alpha: 0.72),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          if (badgeText != null)
+            Positioned(
+              right: 6,
+              bottom: progress != null ? 7 : 5,
+              child: Text(
+                badgeText!,
+                style: const TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.white,
+                ),
+              ),
+            ),
+          if (progress != null)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              height: 3.2,
+              child: Stack(
+                children: [
+                  Container(color: Colors.white.withValues(alpha: 0.24)),
+                  FractionallySizedBox(
+                    widthFactor: progress!.clamp(0.04, 1.0),
+                    child: Container(color: cs.primary),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
     );
 
     if (heroID != null) {
@@ -1706,7 +1795,7 @@ class SimpleComicTile extends StatelessWidget {
     }
 
     child = AnimatedTapRegion(
-      borderRadius: 12,
+      borderRadius: 11,
       onTap: onTap ??
           () {
             context.to(
@@ -1723,22 +1812,27 @@ class SimpleComicTile extends StatelessWidget {
     );
 
     if (withTitle) {
-      child = Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          child,
-          const SizedBox(height: 4),
-          SizedBox(
-            width: 92,
-            child: Center(
-              child: Text(
-                comic.title.replaceAll('\n', ''),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+      child = SizedBox(
+        width: width,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            child,
+            const SizedBox(height: 6),
+            Text(
+              comic.title.replaceAll('\n', ''),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                height: 1.25,
+                color: cs.onSurface,
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       );
     }
 

@@ -174,17 +174,19 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
 
   @override
   Widget buildContent(BuildContext context, ComicDetails data) {
+    final isMobile = context.width < changePoint;
     return Scaffold(
+      bottomNavigationBar: isMobile ? _buildStickyReadBar(context) : null,
       floatingActionButton: showFAB
           ? FloatingActionButton(
               onPressed: () {
                 scrollController.animateTo(
                   0,
                   duration: const Duration(milliseconds: 200),
-                  curve: Curves.ease,
+                  curve: Curves.easeOutCubic,
                 );
               },
-              child: const Icon(Icons.arrow_upward),
+              child: const Icon(Icons.arrow_upward_rounded),
             )
           : null,
       body: SmoothCustomScrollView(
@@ -200,10 +202,83 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
           buildRecommend(),
           SliverPadding(
             padding: EdgeInsets.only(
-              bottom: context.padding.bottom + 80,
-            ), // Add additional padding for FAB
+              bottom: context.padding.bottom + (isMobile ? 28 : 80),
+            ),
           ),
         ],
+      ),
+    );
+  }
+
+  /// 底部固定毛玻璃阅读行动栏（B漫 / 快看旗舰布局：滑到目录底部也能单手直达继续阅读）
+  Widget _buildStickyReadBar(BuildContext context) {
+    final cs = context.colorScheme;
+    final hasHistory =
+        history != null && (history!.ep > 1 || history!.page > 1);
+    final favActive = isFavorite || isAddToLocalFav;
+    final ctaLabel = hasHistory
+        ? '${"Continue".tl} · E${history!.ep > 0 ? history!.ep : 1} P${history!.page > 0 ? history!.page : 1}'
+        : "Read".tl;
+    return BlurEffect(
+      blur: 18,
+      child: Container(
+        decoration: BoxDecoration(
+          color: cs.surface.withValues(alpha: 0.92),
+          border: Border(
+            top: BorderSide(
+              color: cs.outlineVariant.withValues(alpha: 0.36),
+              width: 0.6,
+            ),
+          ),
+        ),
+        padding: EdgeInsets.fromLTRB(
+          14,
+          10,
+          14,
+          10 + MediaQuery.of(context).padding.bottom,
+        ),
+        child: Row(
+          children: [
+            _StickyIconAction(
+              icon: favActive
+                  ? Icons.bookmark_rounded
+                  : Icons.bookmark_outline_rounded,
+              label: 'Favorite'.tl,
+              active: favActive,
+              onTap: openFavPanel,
+              onLongPress: quickFavorite,
+            ),
+            const SizedBox(width: 8),
+            _StickyIconAction(
+              icon: isDownloaded
+                  ? Icons.download_done_rounded
+                  : Icons.download_rounded,
+              label: 'Download'.tl,
+              active: isDownloaded,
+              onTap: download,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: SizedBox(
+                height: 46,
+                child: FilledButton.icon(
+                  onPressed: hasHistory ? continueRead : read,
+                  icon: Icon(
+                    hasHistory
+                        ? Icons.menu_book_rounded
+                        : Icons.play_arrow_rounded,
+                    size: 20,
+                  ),
+                  label: Text(
+                    ctaLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -433,28 +508,161 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
   Widget buildActions() {
     bool isMobile = context.width < changePoint;
     bool hasHistory = history != null && (history!.ep > 1 || history!.page > 1);
+    final cs = context.colorScheme;
+
+    if (isMobile) {
+      // 移动端：干净的 4 格图标+文字工具卡片（主阅读/下载按钮固定在底部毛玻璃栏）
+      final items = <Widget>[
+        _CompactIconTab(
+          icon: (isFavorite || isAddToLocalFav)
+              ? Icons.bookmark_rounded
+              : Icons.bookmark_outline_rounded,
+          label: 'Favorite'.tl,
+          active: isFavorite || isAddToLocalFav,
+          accent: const Color(0xFF8B5CF6),
+          onTap: openFavPanel,
+          onLongPress: quickFavorite,
+        ),
+        if (data!.isLiked != null)
+          _CompactIconTab(
+            icon: isLiked ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+            label: ((data!.likesCount != null)
+                    ? (data!.likesCount! + (isLiked ? 1 : 0))
+                    : (isLiked ? 'Liked'.tl : 'Like'.tl))
+                .toString(),
+            active: isLiked,
+            isLoading: isLiking,
+            accent: const Color(0xFFF43F5E),
+            onTap: likeOrUnlike,
+          ),
+        if (comicSource.commentsLoader != null)
+          _CompactIconTab(
+            icon: Icons.chat_bubble_outline_rounded,
+            label: (comic.commentCount ?? 'Comments'.tl).toString(),
+            accent: const Color(0xFF10B981),
+            onTap: showComments,
+          ),
+        if (hasHistory)
+          _CompactIconTab(
+            icon: Icons.replay_rounded,
+            label: 'Start'.tl,
+            accent: const Color(0xFFF59E0B),
+            onTap: read,
+          ),
+        _CompactIconTab(
+          icon: Icons.share_rounded,
+          label: 'Share'.tl,
+          accent: const Color(0xFF3B82F6),
+          onTap: share,
+        ),
+      ];
+      return SliverLazyToBoxAdapter(
+        child: Column(
+          children: [
+            Container(
+              margin: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+              padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
+              decoration: BoxDecoration(
+                color: cs.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: cs.outlineVariant.withValues(alpha: 0.34),
+                  width: 0.6,
+                ),
+              ),
+              child: Row(
+                children: [for (final item in items) Expanded(child: item)],
+              ),
+            ),
+            if (history != null)
+              Container(
+                margin: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: cs.primaryContainer.withValues(alpha: 0.42),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.history_rounded, size: 17, color: cs.primary),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Builder(
+                        builder: (context) {
+                          bool haveChapter = comic.chapters != null;
+                          var page = history!.page;
+                          var ep = history!.ep;
+                          var group = history!.group;
+                          String text;
+                          if (haveChapter) {
+                            var epName = "E$ep";
+                            String? groupName;
+                            try {
+                              if (group == null) {
+                                epName = comic.chapters!.titles.elementAt(
+                                  math.min(ep - 1, comic.chapters!.length - 1),
+                                );
+                              } else {
+                                groupName = comic.chapters!.groups.elementAt(
+                                  group - 1,
+                                );
+                                epName = comic.chapters!
+                                    .getGroupByIndex(group - 1)
+                                    .values
+                                    .elementAt(ep - 1);
+                              }
+                            } catch (e) {
+                              // ignore
+                            }
+                            text = groupName == null
+                                ? "${"Last Reading".tl}: $epName P$page"
+                                : "${"Last Reading".tl}: $groupName $epName P$page";
+                          } else {
+                            text = "${"Last Reading".tl}: P$page";
+                          }
+                          return Text(
+                            text,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: cs.onSurface,
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            const Divider(),
+          ],
+        ),
+      );
+    }
+
     return SliverLazyToBoxAdapter(
       child: Column(
         children: [
           ListView(
             scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 12),
             children: [
-              if (hasHistory && !isMobile)
+              if (hasHistory)
                 _ActionButton(
                   icon: const Icon(Icons.menu_book),
                   text: 'Continue'.tl,
                   onPressed: continueRead,
                   iconColor: context.useTextColor(Colors.yellow),
                 ),
-              if (!isMobile || hasHistory)
-                _ActionButton(
-                  icon: const Icon(Icons.play_circle_outline),
-                  text: 'Start'.tl,
-                  onPressed: read,
-                  iconColor: context.useTextColor(Colors.orange),
-                ),
-              if (!isMobile && !isDownloaded)
+              _ActionButton(
+                icon: const Icon(Icons.play_circle_outline),
+                text: 'Start'.tl,
+                onPressed: read,
+                iconColor: context.useTextColor(Colors.orange),
+              ),
+              if (!isDownloaded)
                 _ActionButton(
                   icon: const Icon(Icons.download),
                   text: 'Download'.tl,
@@ -466,11 +674,10 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
                   icon: const Icon(Icons.favorite_border),
                   activeIcon: const Icon(Icons.favorite),
                   isActive: isLiked,
-                  text:
-                      ((data!.likesCount != null)
-                              ? (data!.likesCount! + (isLiked ? 1 : 0))
-                              : (isLiked ? 'Liked'.tl : 'Like'.tl))
-                          .toString(),
+                  text: ((data!.likesCount != null)
+                          ? (data!.likesCount! + (isLiked ? 1 : 0))
+                          : (isLiked ? 'Liked'.tl : 'Like'.tl))
+                      .toString(),
                   isLoading: isLiking,
                   onPressed: likeOrUnlike,
                   iconColor: context.useTextColor(Colors.red),
@@ -499,89 +706,9 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
               ),
             ],
           ).fixHeight(48),
-          if (isMobile)
-            Row(
-              children: [
-                Expanded(
-                  child: FilledButton.tonalIcon(
-                    onPressed: download,
-                    icon: const Icon(Icons.download_rounded, size: 18),
-                    label: Text("Download".tl),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  flex: 2,
-                  child: hasHistory
-                      ? FilledButton.icon(
-                          onPressed: continueRead,
-                          icon: const Icon(Icons.menu_book_rounded, size: 18),
-                          label: Text("Continue".tl),
-                        )
-                      : FilledButton.icon(
-                          onPressed: read,
-                          icon: const Icon(Icons.play_arrow_rounded, size: 20),
-                          label: Text("Read".tl),
-                        ),
-                ),
-              ],
-            ).paddingHorizontal(16).paddingVertical(10),
-          if (history != null)
-            Container(
-              margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              decoration: BoxDecoration(
-                color: context.colorScheme.surfaceContainerLow,
-                borderRadius: BorderRadius.circular(24),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.history, color: context.useTextColor(Colors.teal)),
-                  const SizedBox(width: 8),
-                  Builder(
-                    builder: (context) {
-                      bool haveChapter = comic.chapters != null;
-                      var page = history!.page;
-                      var ep = history!.ep;
-                      var group = history!.group;
-                      String text;
-                      if (haveChapter) {
-                        var epName = "E$ep";
-                        String? groupName;
-                        try {
-                          if (group == null) {
-                            epName = comic.chapters!.titles.elementAt(
-                              math.min(ep - 1, comic.chapters!.length - 1),
-                            );
-                          } else {
-                            groupName = comic.chapters!.groups.elementAt(
-                              group - 1,
-                            );
-                            epName = comic.chapters!
-                                .getGroupByIndex(group - 1)
-                                .values
-                                .elementAt(ep - 1);
-                          }
-                        } catch (e) {
-                          // ignore
-                        }
-                        text = groupName == null
-                            ? "${"Last Reading".tl}: $epName P$page"
-                            : "${"Last Reading".tl}: $groupName $epName P$page";
-                      } else {
-                        text = "${"Last Reading".tl}: P$page";
-                      }
-                      return Text(text);
-                    },
-                  ),
-                  const SizedBox(width: 4),
-                ],
-              ),
-            ).toAlign(Alignment.centerLeft),
           const Divider(),
         ],
-      ).paddingTop(16),
+      ).paddingTop(10),
     );
   }
 
@@ -613,40 +740,37 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
       return const SliverPadding(padding: EdgeInsets.zero);
     }
 
-    int i = 0;
-
+    // 统一克制的低饱和色阶标签（告别刺眼杂乱的荧光彩虹方块）
     Widget buildTag({
       required String text,
       VoidCallback? onTap,
       bool isTitle = false,
     }) {
-      Color color;
-      if (isTitle) {
-        const colors = [
-          Colors.blue,
-          Colors.cyan,
-          Colors.red,
-          Colors.pink,
-          Colors.purple,
-          Colors.indigo,
-          Colors.teal,
-          Colors.green,
-          Colors.lime,
-          Colors.yellow,
-        ];
-        color = context.useBackgroundColor(colors[(i++) % (colors.length)]);
-      } else {
-        color = context.colorScheme.surfaceContainerLow;
-      }
-
-      final borderRadius = BorderRadius.circular(12);
-
-      const padding = EdgeInsets.symmetric(horizontal: 16, vertical: 6);
+      final cs = context.colorScheme;
+      final Color bgColor = isTitle
+          ? cs.primaryContainer.withValues(alpha: 0.80)
+          : cs.surfaceContainerLow;
+      final Color fgColor =
+          isTitle ? cs.onPrimaryContainer : cs.onSurface;
+      final borderRadius = BorderRadius.circular(10);
+      const padding = EdgeInsets.symmetric(horizontal: 12, vertical: 6);
+      final textStyle = TextStyle(
+        fontSize: 12.5,
+        fontWeight: isTitle ? FontWeight.w700 : FontWeight.w500,
+        color: fgColor,
+      );
 
       if (onTap != null) {
         return Material(
-          color: color,
-          borderRadius: borderRadius,
+          color: bgColor,
+          shape: RoundedRectangleBorder(
+            borderRadius: borderRadius,
+            side: BorderSide(
+              color: cs.outlineVariant.withValues(alpha: 0.34),
+              width: 0.5,
+            ),
+          ),
+          clipBehavior: Clip.antiAlias,
           child: InkWell(
             borderRadius: borderRadius,
             onTap: onTap,
@@ -671,13 +795,22 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
                 ),
               ]);
             },
-            child: Text(text).padding(padding),
+            child: Text(text, style: textStyle).padding(padding),
           ),
         );
       } else {
         return Container(
-          decoration: BoxDecoration(color: color, borderRadius: borderRadius),
-          child: Text(text).padding(padding),
+          decoration: BoxDecoration(
+            color: bgColor,
+            borderRadius: borderRadius,
+            border: isTitle
+                ? null
+                : Border.all(
+                    color: cs.outlineVariant.withValues(alpha: 0.34),
+                    width: 0.5,
+                  ),
+          ),
+          child: Text(text, style: textStyle).padding(padding),
         );
       }
     }
@@ -860,6 +993,130 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
         context.showMessage(message: "Error".tl);
       }
     }
+  }
+}
+
+class _StickyIconAction extends StatelessWidget {
+  const _StickyIconAction({
+    required this.icon,
+    required this.label,
+    required this.active,
+    required this.onTap,
+    this.onLongPress,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+  final VoidCallback? onLongPress;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Material(
+      color: active
+          ? cs.primaryContainer.withValues(alpha: 0.72)
+          : cs.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(13),
+        side: BorderSide(
+          color: cs.outlineVariant.withValues(alpha: 0.36),
+          width: 0.6,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        onLongPress: onLongPress,
+        child: SizedBox(
+          width: 54,
+          height: 46,
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                icon,
+                size: 19,
+                color: active ? cs.primary : cs.onSurfaceVariant,
+              ),
+              const SizedBox(height: 2),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 10,
+                  fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                  color: active ? cs.primary : cs.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CompactIconTab extends StatelessWidget {
+  const _CompactIconTab({
+    required this.icon,
+    required this.label,
+    required this.accent,
+    required this.onTap,
+    this.onLongPress,
+    this.active = false,
+    this.isLoading = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final Color accent;
+  final VoidCallback onTap;
+  final VoidCallback? onLongPress;
+  final bool active;
+  final bool isLoading;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: isLoading ? null : onTap,
+      onLongPress: onLongPress,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (isLoading)
+              const SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            else
+              Icon(
+                icon,
+                size: 21,
+                color: active ? accent : cs.onSurfaceVariant,
+              ),
+            const SizedBox(height: 4),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                color: active ? accent : cs.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }
 

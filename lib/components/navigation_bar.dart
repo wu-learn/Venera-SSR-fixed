@@ -306,10 +306,12 @@ class NaviPaneState extends State<NaviPane>
 
   Widget buildBottom() {
     final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return BlurEffect(
-      blur: 18,
+      blur: 20,
       child: Material(
-        color: cs.surface.withValues(alpha: 0.90),
+        color: (isDark ? cs.surfaceContainerLow : cs.surfaceContainerLowest)
+            .withValues(alpha: 0.94),
         textStyle: Theme.of(context).textTheme.labelSmall,
         elevation: 0,
         child: Container(
@@ -318,7 +320,7 @@ class NaviPaneState extends State<NaviPane>
           decoration: BoxDecoration(
             border: Border(
               top: BorderSide(
-                color: cs.outlineVariant.withValues(alpha: 0.42),
+                color: cs.outlineVariant.withValues(alpha: isDark ? 0.36 : 0.45),
                 width: 0.6,
               ),
             ),

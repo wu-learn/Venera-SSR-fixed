@@ -96,13 +96,19 @@ class _ExplorePageState extends State<ExplorePage>
     GlobalState.find<_SingleExplorePageState>(currentPageId).refresh();
   }
 
-  Widget buildFAB() => Material(
-        color: Colors.transparent,
-        child: FloatingActionButton(
-          key: const Key("FAB"),
-          onPressed: refresh,
-          child: const Icon(Icons.refresh),
-        ),
+  Widget buildFAB() => Builder(
+        builder: (context) {
+          final cs = Theme.of(context).colorScheme;
+          return FloatingActionButton.small(
+            key: const Key("FAB"),
+            onPressed: refresh,
+            elevation: 2,
+            backgroundColor: cs.primaryContainer,
+            foregroundColor: cs.onPrimaryContainer,
+            shape: const CircleBorder(),
+            child: const Icon(Icons.refresh_rounded, size: 20),
+          );
+        },
       );
 
   Tab buildTab(String i) {
@@ -380,11 +386,11 @@ class _MixedExplorePageState
           yield SliverGridComics(
             comics: (cache),
           );
-          yield const SliverToBoxAdapter(child: Divider());
+          yield const SliverToBoxAdapter(child: SizedBox(height: 10));
           cache.clear();
         }
         yield* _buildExplorePagePart(part, widget.sourceKey);
-        yield const SliverToBoxAdapter(child: Divider());
+        yield const SliverToBoxAdapter(child: SizedBox(height: 10));
       } else {
         cache.addAll(part as List<Comic>);
       }
@@ -426,29 +432,72 @@ Iterable<Widget> _buildExplorePagePart(
     ExplorePagePart part, String sourceKey) sync* {
   Widget buildTitle(ExplorePagePart part) {
     return SliverToBoxAdapter(
-      child: SizedBox(
-        height: 60,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 5, 10),
-          child: Row(
-            children: [
-              Text(
-                part.title,
-                style:
-                    const TextStyle(fontSize: 20, fontWeight: FontWeight.w500),
-              ),
-              const Spacer(),
-              if (part.viewMore != null)
-                TextButton(
-                  onPressed: () {
-                    var context = App.mainNavigatorKey!.currentContext!;
-                    part.viewMore!.jump(context);
-                  },
-                  child: Text("View more".tl),
-                )
-            ],
-          ),
-        ),
+      child: Builder(
+        builder: (context) {
+          final cs = Theme.of(context).colorScheme;
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 12, 8),
+            child: Row(
+              children: [
+                Container(
+                  width: 3.5,
+                  height: 16,
+                  decoration: BoxDecoration(
+                    color: cs.primary,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    part.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -0.2,
+                      color: cs.onSurface,
+                    ),
+                  ),
+                ),
+                if (part.viewMore != null)
+                  InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: () {
+                      var navCtx = App.mainNavigatorKey!.currentContext!;
+                      part.viewMore!.jump(navCtx);
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            "View more".tl,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: cs.onSurfaceVariant,
+                            ),
+                          ),
+                          const SizedBox(width: 2),
+                          Icon(
+                            Icons.chevron_right_rounded,
+                            size: 16,
+                            color: cs.onSurfaceVariant,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          );
+        },
       ),
     );
   }

@@ -162,15 +162,35 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
         'sans-serif'
       ];
     }
-    final colorScheme = SeedColorScheme.fromSeeds(
+    final baseScheme = SeedColorScheme.fromSeeds(
       primaryKey: primary,
       secondaryKey: secondary,
       tertiaryKey: tertiary,
       brightness: brightness,
       tones: FlexTones.soft(brightness),
     );
+    // 借鉴 Kotatsu / Panels / B漫 的明暗层次：
+    //  - 浅色模式：柔灰画布 (#F3F5F9) + 纯白卡片 (#FFFFFF)，让卡片与漫画封面真正“浮”出来；
+    //  - 深色模式：OLED 曜石黑画布 (#0C0E13) + 墨灰卡片 (#151821)，深夜看漫画不刺眼且省电。
+    final colorScheme = brightness == Brightness.dark
+        ? baseScheme.copyWith(
+            surface: const Color(0xFF0C0E13),
+            surfaceContainerLowest: const Color(0xFF090B0F),
+            surfaceContainerLow: const Color(0xFF151821),
+            surfaceContainer: const Color(0xFF1B1F2A),
+            surfaceContainerHigh: const Color(0xFF222736),
+            surfaceContainerHighest: const Color(0xFF2A3042),
+          )
+        : baseScheme.copyWith(
+            surface: const Color(0xFFF3F5F9),
+            surfaceContainerLowest: const Color(0xFFFFFFFF),
+            surfaceContainerLow: const Color(0xFFFFFFFF),
+            surfaceContainer: const Color(0xFFECEFF5),
+            surfaceContainerHigh: const Color(0xFFE4E8F1),
+            surfaceContainerHighest: const Color(0xFFDCE1EC),
+          );
     final hairline = colorScheme.outlineVariant.withValues(
-      alpha: brightness == Brightness.dark ? 0.34 : 0.48,
+      alpha: brightness == Brightness.dark ? 0.28 : 0.42,
     );
     return ThemeData(
       useMaterial3: true,

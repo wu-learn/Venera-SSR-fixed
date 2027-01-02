@@ -1,3 +1,5 @@
+import 'dart:ui';
+
 import 'package:flutter/material.dart';
 import 'package:sliver_tools/sliver_tools.dart';
 import 'package:url_launcher/url_launcher_string.dart';
@@ -7,6 +9,7 @@ import 'package:venera/foundation/comic_source/comic_source.dart';
 import 'package:venera/foundation/consts.dart';
 import 'package:venera/foundation/favorites.dart';
 import 'package:venera/foundation/history.dart';
+import 'package:venera/foundation/image_provider/history_image_provider.dart';
 import 'package:venera/foundation/local.dart';
 import 'package:venera/foundation/log.dart';
 import 'package:venera/pages/comic_details_page/comic_page.dart';
@@ -35,12 +38,12 @@ class HomePage extends StatelessWidget {
         SliverPadding(padding: EdgeInsets.only(top: context.padding.top)),
         const _SearchBar(),
         const _SyncDataWidget(),
+        const _ContinueReadingHero(),
+        const _QuickActionDock(),
         const _History(),
         const _Local(),
-        const FollowUpdatesWidget(),
-        const _ComicSourceWidget(),
         const ImageFavorites(),
-        SliverPadding(padding: EdgeInsets.only(top: context.padding.bottom)),
+        SliverPadding(padding: EdgeInsets.only(bottom: context.padding.bottom + 18)),
       ],
     );
     return context.width > changePoint ? widget.paddingHorizontal(8) : widget;
@@ -53,107 +56,489 @@ class _SearchBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = context.colorScheme;
-    final colorizeOn = appdata.settings['enableColorization'] == true;
     return SliverToBoxAdapter(
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
-        child: Row(
-          children: [
-            Expanded(
-              child: Material(
-                color: cs.surfaceContainerLow,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                  side: BorderSide(
-                    color: cs.outlineVariant.withValues(alpha: 0.42),
-                    width: 0.7,
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+        child: Material(
+          color: cs.surfaceContainerLow,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(
+              color: cs.outlineVariant.withValues(alpha: 0.36),
+              width: 0.6,
+            ),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: () {
+              context.to(() => const SearchPage());
+            },
+            child: SizedBox(
+              height: App.isMobile ? 44 : 42,
+              child: Row(
+                children: [
+                  const SizedBox(width: 14),
+                  Icon(
+                    Icons.search_rounded,
+                    size: 19,
+                    color: cs.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Search'.tl,
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        color: cs.onSurfaceVariant,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 首页首屏核心：「继续阅读」沉浸大头卡（借鉴 Kotatsu / B漫 / Panels 首页黄金位）
+class _ContinueReadingHero extends StatefulWidget {
+  const _ContinueReadingHero();
+
+  @override
+  State<_ContinueReadingHero> createState() => _ContinueReadingHeroState();
+}
+
+class _ContinueReadingHeroState extends State<_ContinueReadingHero> {
+  History? latest;
+
+  void _refresh() {
+    if (!mounted) return;
+    final list = HistoryManager().getRecent();
+    setState(() {
+      latest = list.isNotEmpty ? list.first : null;
+    });
+  }
+
+  @override
+  void initState() {
+    final list = HistoryManager().getRecent();
+    latest = list.isNotEmpty ? list.first : null;
+    HistoryManager().addListener(_refresh);
+    super.initState();
+  }
+
+  @override
+  void dispose() {
+    HistoryManager().removeListener(_refresh);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final item = latest;
+    if (item == null) {
+      return const SliverToBoxAdapter(child: SizedBox.shrink());
+    }
+    final cs = Theme.of(context).colorScheme;
+    final isDark = context.isDarkMode;
+    final double? progress = (item.maxPage != null && item.maxPage! > 0)
+        ? (item.page.clamp(1, item.maxPage!) / item.maxPage!).clamp(0.03, 1.0)
+        : null;
+    final pageInfo = item.maxPage != null && item.maxPage! > 0
+        ? 'E${item.ep > 0 ? item.ep : 1} · P${item.page > 0 ? item.page : 1} / ${item.maxPage}'
+        : 'E${item.ep > 0 ? item.ep : 1} · P${item.page > 0 ? item.page : 1}';
+    final heroID = item.id.hashCode;
+
+    void openComic() {
+      context.to(
+        () => ComicPage(
+          id: item.id,
+          sourceKey: item.type.sourceKey,
+          cover: item.cover,
+          title: item.title,
+          heroID: heroID,
+        ),
+      );
+    }
+
+    return SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 2, 16, 12),
+        child: Container(
+          height: 152,
+          decoration: BoxDecoration(
+            color: cs.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: cs.outlineVariant.withValues(alpha: 0.36),
+              width: 0.6,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: isDark ? 0.32 : 0.06),
+                blurRadius: 16,
+                offset: const Offset(0, 6),
+              ),
+            ],
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: openComic,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                // 柔和封面高斯模糊氛围底图
+                ImageFiltered(
+                  imageFilter: ImageFilter.blur(sigmaX: 26, sigmaY: 26),
+                  child: Opacity(
+                    opacity: isDark ? 0.28 : 0.16,
+                    child: AnimatedImage(
+                      image: HistoryImageProvider(item),
+                      fit: BoxFit.cover,
+                    ),
                   ),
                 ),
-                clipBehavior: Clip.antiAlias,
-                child: InkWell(
-                  onTap: () {
-                    context.to(() => const SearchPage());
-                  },
-                  child: SizedBox(
-                    height: App.isMobile ? 48 : 44,
-                    child: Row(
-                      children: [
-                        const SizedBox(width: 14),
-                        Icon(
-                          Icons.search_rounded,
-                          size: 20,
-                          color: cs.onSurfaceVariant,
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            'Search'.tl,
-                            style: TextStyle(
-                              fontSize: 15,
-                              color: cs.onSurfaceVariant,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.centerLeft,
+                      end: Alignment.centerRight,
+                      colors: [
+                        cs.surfaceContainerLow.withValues(alpha: 0.62),
+                        cs.surfaceContainerLow.withValues(alpha: 0.92),
                       ],
                     ),
                   ),
                 ),
-              ),
-            ),
-            if (App.isAndroid) ...[
-              const SizedBox(width: 8),
-              Material(
-                color: colorizeOn
-                    ? cs.primaryContainer
-                    : cs.surfaceContainerLow,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                  side: BorderSide(
-                    color: colorizeOn
-                        ? cs.primary.withValues(alpha: 0.35)
-                        : cs.outlineVariant.withValues(alpha: 0.42),
-                    width: 0.7,
+                Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Row(
+                    children: [
+                      Hero(
+                        tag: "cover$heroID",
+                        child: Container(
+                          width: 88,
+                          height: 124,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(11),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.22),
+                                blurRadius: 10,
+                                offset: const Offset(0, 4),
+                              ),
+                            ],
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: AnimatedImage(
+                            image: HistoryImageProvider(item),
+                            fit: BoxFit.cover,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 2.5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: cs.primaryContainer,
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Text(
+                                    '继续阅读',
+                                    style: TextStyle(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: cs.onPrimaryContainer,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    pageInfo,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: cs.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              item.title.replaceAll('\n', ''),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 15.5,
+                                fontWeight: FontWeight.w700,
+                                height: 1.25,
+                                color: cs.onSurface,
+                              ),
+                            ),
+                            const Spacer(),
+                            if (progress != null) ...[
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(4),
+                                child: LinearProgressIndicator(
+                                  value: progress,
+                                  minHeight: 4,
+                                  backgroundColor:
+                                      cs.surfaceContainerHighest,
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                            ],
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    item.subtitle.isNotEmpty
+                                        ? item.subtitle
+                                        : (ComicSource.find(item.type.sourceKey)
+                                                ?.name ??
+                                            'Local'.tl),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      color: cs.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 6,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: cs.primary,
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.play_arrow_rounded,
+                                        size: 15,
+                                        color: cs.onPrimary,
+                                      ),
+                                      const SizedBox(width: 3),
+                                      Text(
+                                        '继续',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w700,
+                                          color: cs.onPrimary,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-                clipBehavior: Clip.antiAlias,
-                child: InkWell(
-                  onTap: () {
-                    context.to(() => const ColorizationSettings());
-                  },
-                  child: SizedBox(
-                    height: App.isMobile ? 48 : 44,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.palette_rounded,
-                            size: 18,
-                            color: colorizeOn
-                                ? cs.primary
-                                : cs.onSurfaceVariant,
-                          ),
-                          const SizedBox(width: 6),
-                          Text(
-                            'AI上色',
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                              color: colorizeOn
-                                  ? cs.onPrimaryContainer
-                                  : cs.onSurfaceVariant,
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 4 格紧凑快捷功能坞（替代旧版占满整屏的四个空壳工具框，把空间彻底还给漫画封面）
+class _QuickActionDock extends StatefulWidget {
+  const _QuickActionDock();
+
+  @override
+  State<_QuickActionDock> createState() => _QuickActionDockState();
+}
+
+class _QuickActionDockState extends State<_QuickActionDock> {
+  void _onChange() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void initState() {
+    LocalManager().addListener(_onChange);
+    ComicSourceManager().addListener(_onChange);
+    appdata.settings.addListener(_onChange);
+    super.initState();
+  }
+
+  @override
+  void dispose() {
+    LocalManager().removeListener(_onChange);
+    ComicSourceManager().removeListener(_onChange);
+    appdata.settings.removeListener(_onChange);
+    super.dispose();
+  }
+
+  int get _followUpdatesCount {
+    final folder = appdata.settings["followUpdatesFolder"];
+    if (folder is String && LocalFavoritesManager().folderNames.contains(folder)) {
+      return LocalFavoritesManager().countUpdates(folder);
+    }
+    return 0;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final colorizeOn = appdata.settings['enableColorization'] == true;
+    final localCount = LocalManager().count;
+    final srcCount = ComicSource.all().length;
+    final updates = _followUpdatesCount;
+
+    Widget tile({
+      required IconData icon,
+      required Color accent,
+      required String label,
+      required String sub,
+      bool highlightDot = false,
+      required VoidCallback onTap,
+    }) {
+      return Expanded(
+        child: Material(
+          color: cs.surfaceContainerLow,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(15),
+            side: BorderSide(
+              color: cs.outlineVariant.withValues(alpha: 0.34),
+              width: 0.6,
+            ),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 6),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: accent.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(11),
+                        ),
+                        child: Icon(icon, size: 19, color: accent),
+                      ),
+                      if (highlightDot)
+                        Positioned(
+                          right: -2,
+                          top: -2,
+                          child: Container(
+                            width: 9,
+                            height: 9,
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF16A34A),
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: cs.surfaceContainerLow,
+                                width: 1.5,
+                              ),
                             ),
                           ),
-                        ],
-                      ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: cs.onSurface,
                     ),
                   ),
-                ),
+                  const SizedBox(height: 1),
+                  Text(
+                    sub,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      color: cs.onSurfaceVariant,
+                    ),
+                  ),
+                ],
               ),
-            ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+        child: Row(
+          children: [
+            tile(
+              icon: Icons.palette_rounded,
+              accent: const Color(0xFFF43F5E),
+              label: 'AI上色',
+              sub: colorizeOn ? '已开启' : '去设置',
+              highlightDot: colorizeOn,
+              onTap: () => context.to(() => const ColorizationSettings()),
+            ),
+            const SizedBox(width: 8),
+            tile(
+              icon: Icons.folder_special_rounded,
+              accent: const Color(0xFF6366F1),
+              label: 'Local'.tl,
+              sub: '$localCount 本',
+              onTap: () => context.to(() => const LocalComicsPage()),
+            ),
+            const SizedBox(width: 8),
+            tile(
+              icon: Icons.notifications_active_rounded,
+              accent: const Color(0xFFF59E0B),
+              label: '追更',
+              sub: updates > 0 ? '$updates 更新' : '查看动态',
+              highlightDot: updates > 0,
+              onTap: () => context.to(() => FollowUpdatesPage()),
+            ),
+            const SizedBox(width: 8),
+            tile(
+              icon: Icons.extension_rounded,
+              accent: const Color(0xFF10B981),
+              label: '漫画源',
+              sub: '$srcCount 个源',
+              onTap: () => context.to(() => const ComicSourcePage()),
+            ),
           ],
         ),
       ),
@@ -161,89 +546,79 @@ class _SearchBar extends StatelessWidget {
   }
 }
 
-Widget _buildHomeSectionCard({
+/// 无边框杂志感分区标题栏（B漫 / Kotatsu / Panels 风格：不再给每个板块套厚重外框）
+Widget _buildEditorialHeader({
   required BuildContext context,
-  required IconData icon,
-  required Color iconBg,
-  required Color iconFg,
   required String title,
   int? count,
-  required VoidCallback onTap,
-  required List<Widget> children,
+  Widget? action,
+  required VoidCallback onMore,
 }) {
   final cs = Theme.of(context).colorScheme;
-  return Container(
-    margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-    decoration: BoxDecoration(
-      color: cs.surfaceContainerLow,
-      borderRadius: BorderRadius.circular(18),
-      border: Border.all(
-        color: cs.outlineVariant.withValues(alpha: 0.38),
-        width: 0.6,
-      ),
-    ),
-    clipBehavior: Clip.antiAlias,
-    child: InkWell(
-      borderRadius: BorderRadius.circular(18),
-      onTap: onTap,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 13, 12, 11),
+  return Padding(
+    padding: const EdgeInsets.fromLTRB(16, 6, 10, 10),
+    child: Row(
+      children: [
+        Container(
+          width: 3.5,
+          height: 16,
+          decoration: BoxDecoration(
+            color: cs.primary,
+            borderRadius: BorderRadius.circular(2),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Text(
+          title,
+          style: TextStyle(
+            fontSize: 17,
+            fontWeight: FontWeight.w700,
+            letterSpacing: -0.2,
+            color: cs.onSurface,
+          ),
+        ),
+        if (count != null) ...[
+          const SizedBox(width: 7),
+          Text(
+            '$count',
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              color: cs.onSurfaceVariant,
+            ),
+          ),
+        ],
+        const Spacer(),
+        if (action != null) ...[
+          action,
+          const SizedBox(width: 4),
+        ],
+        InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: onMore,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
             child: Row(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Container(
-                  width: 32,
-                  height: 32,
-                  decoration: BoxDecoration(
-                    color: iconBg,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Icon(icon, size: 18, color: iconFg),
-                ),
-                const SizedBox(width: 10),
                 Text(
-                  title,
+                  '全部',
                   style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                    color: cs.onSurface,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: cs.onSurfaceVariant,
                   ),
                 ),
-                if (count != null) ...[
-                  const SizedBox(width: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: cs.surfaceContainerHighest,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Text(
-                      count.toString(),
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
-                        color: cs.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                ],
-                const Spacer(),
                 Icon(
                   Icons.chevron_right_rounded,
-                  size: 20,
+                  size: 18,
                   color: cs.onSurfaceVariant,
                 ),
               ],
             ),
           ),
-          ...children,
-        ],
-      ),
+        ),
+      ],
     ),
   );
 }
@@ -424,46 +799,61 @@ class _HistoryState extends State<_History> {
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    if (history.isEmpty) {
+      return const SliverToBoxAdapter(child: SizedBox.shrink());
+    }
     return SliverToBoxAdapter(
-      child: _buildHomeSectionCard(
-        context: context,
-        icon: Icons.history_rounded,
-        iconBg: cs.primaryContainer,
-        iconFg: cs.onPrimaryContainer,
-        title: 'History'.tl,
-        count: count,
-        onTap: () {
-          context.to(() => const HistoryPage());
-        },
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (history.isNotEmpty)
-            SizedBox(
-              height: 150,
-              child: ListView.builder(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-                itemCount: history.length,
-                itemBuilder: (context, index) {
-                  final heroID = history[index].id.hashCode;
-                  return SimpleComicTile(
-                    comic: history[index],
-                    heroID: heroID,
-                    onTap: () {
-                      context.to(
-                        () => ComicPage(
-                          id: history[index].id,
-                          sourceKey: history[index].type.sourceKey,
-                          cover: history[index].cover,
-                          title: history[index].title,
-                          heroID: heroID,
-                        ),
-                      );
-                    },
-                  ).paddingHorizontal(5).paddingVertical(2);
-                },
-              ),
-            ).paddingBottom(14),
+          _buildEditorialHeader(
+            context: context,
+            title: 'History'.tl,
+            count: count,
+            onMore: () => context.to(() => const HistoryPage()),
+          ),
+          SizedBox(
+            height: 202,
+            child: ListView.builder(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              itemCount: history.length,
+              itemBuilder: (context, index) {
+                final item = history[index];
+                final heroID = (item.id.hashCode ^ 0x5A5A) + index;
+                final double? prog =
+                    (item.maxPage != null && item.maxPage! > 0)
+                        ? (item.page.clamp(1, item.maxPage!) / item.maxPage!)
+                            .clamp(0.04, 1.0)
+                        : null;
+                final badge = item.maxPage != null && item.maxPage! > 0
+                    ? '${item.page}/${item.maxPage}'
+                    : 'P${item.page > 0 ? item.page : 1}';
+                return SimpleComicTile(
+                  comic: item,
+                  heroID: heroID,
+                  withTitle: true,
+                  width: 108,
+                  height: 152,
+                  progress: prog,
+                  badgeText: badge,
+                  onTap: () {
+                    context.to(
+                      () => ComicPage(
+                        id: item.id,
+                        sourceKey: item.type.sourceKey,
+                        cover: item.cover,
+                        title: item.title,
+                        heroID: heroID,
+                      ),
+                    );
+                  },
+                ).paddingHorizontal(5);
+              },
+            ),
+          ),
+          const SizedBox(height: 10),
         ],
       ),
     );
@@ -506,69 +896,121 @@ class _LocalState extends State<_Local> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return SliverToBoxAdapter(
-      child: _buildHomeSectionCard(
-        context: context,
-        icon: Icons.folder_special_rounded,
-        iconBg: cs.tertiaryContainer,
-        iconFg: cs.onTertiaryContainer,
-        title: 'Local'.tl,
-        count: count,
-        onTap: () {
-          context.to(() => const LocalComicsPage());
-        },
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          _buildEditorialHeader(
+            context: context,
+            title: 'Local'.tl,
+            count: count,
+            action: InkWell(
+              borderRadius: BorderRadius.circular(10),
+              onTap: import,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: cs.primaryContainer.withValues(alpha: 0.78),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.add_rounded, size: 15, color: cs.primary),
+                    const SizedBox(width: 2),
+                    Text(
+                      'Import'.tl,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: cs.primary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            onMore: () => context.to(() => const LocalComicsPage()),
+          ),
+          if (LocalManager().downloadingTasks.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+              child: OutlinedButton.icon(
+                onPressed: () {
+                  showPopUpWidget(context, const DownloadingPage());
+                },
+                icon: LocalManager().downloadingTasks.first.isPaused
+                    ? const Icon(Icons.pause_circle_outline, size: 17)
+                    : const _AnimatedDownloadingIcon(),
+                label: Text("@a Tasks".tlParams({
+                  'a': LocalManager().downloadingTasks.length,
+                })),
+              ),
+            ),
           if (local.isNotEmpty)
             SizedBox(
-              height: 150,
+              height: 202,
               child: ListView.builder(
                 scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 10),
+                padding: const EdgeInsets.symmetric(horizontal: 12),
                 itemCount: local.length,
                 itemBuilder: (context, index) {
-                  final heroID = local[index].id.hashCode;
+                  final item = local[index];
+                  final heroID = (item.id.hashCode ^ 0x3C3C) + index;
                   return SimpleComicTile(
-                    comic: local[index],
+                    comic: item,
                     heroID: heroID,
+                    withTitle: true,
+                    width: 108,
+                    height: 152,
                     onTap: () {
                       context.to(
                         () => ComicPage(
-                          id: local[index].id,
-                          sourceKey: local[index].sourceKey,
-                          cover: local[index].cover,
-                          title: local[index].title,
+                          id: item.id,
+                          sourceKey: item.sourceKey,
+                          cover: item.cover,
+                          title: item.title,
                           heroID: heroID,
                         ),
                       );
                     },
-                  ).paddingHorizontal(5).paddingVertical(2);
+                  ).paddingHorizontal(5);
                 },
               ),
-            ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 6, 14, 12),
-            child: Row(
-              children: [
-                if (LocalManager().downloadingTasks.isNotEmpty)
-                  OutlinedButton.icon(
-                    onPressed: () {
-                      showPopUpWidget(context, const DownloadingPage());
-                    },
-                    icon: LocalManager().downloadingTasks.first.isPaused
-                        ? const Icon(Icons.pause_circle_outline, size: 17)
-                        : const _AnimatedDownloadingIcon(),
-                    label: Text("@a Tasks".tlParams({
-                      'a': LocalManager().downloadingTasks.length,
-                    })),
+            )
+          else
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 16),
+                decoration: BoxDecoration(
+                  color: cs.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(
+                    color: cs.outlineVariant.withValues(alpha: 0.34),
+                    width: 0.6,
                   ),
-                const Spacer(),
-                FilledButton.tonalIcon(
-                  onPressed: import,
-                  icon: const Icon(Icons.add_rounded, size: 18),
-                  label: Text("Import".tl),
                 ),
-              ],
+                child: Row(
+                  children: [
+                    Icon(Icons.library_add_outlined,
+                        size: 22, color: cs.onSurfaceVariant),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        '点击右上角「导入」添加本地 CBZ / ZIP / 文件夹漫画',
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
-          ),
+          const SizedBox(height: 10),
         ],
       ),
     );
@@ -743,150 +1185,6 @@ class _ImportComicsWidgetState extends State<_ImportComicsWidget> {
   }
 }
 
-class _ComicSourceWidget extends StatefulWidget {
-  const _ComicSourceWidget();
-
-  @override
-  State<_ComicSourceWidget> createState() => _ComicSourceWidgetState();
-}
-
-class _ComicSourceWidgetState extends State<_ComicSourceWidget> {
-  late List<String> comicSources;
-
-  void onComicSourceChange() {
-    setState(() {
-      comicSources = ComicSource.all().map((e) => e.name).toList();
-    });
-  }
-
-  @override
-  void initState() {
-    comicSources = ComicSource.all().map((e) => e.name).toList();
-    ComicSourceManager().addListener(onComicSourceChange);
-    super.initState();
-  }
-
-  @override
-  void dispose() {
-    ComicSourceManager().removeListener(onComicSourceChange);
-    super.dispose();
-  }
-
-  int get _availableUpdates {
-    int c = 0;
-    ComicSourceManager().availableUpdates.forEach((key, version) {
-      var source = ComicSource.find(key);
-      if (source != null) {
-        if (compareSemVer(version, source.version)) {
-          c++;
-        }
-      }
-    });
-    return c;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    return SliverToBoxAdapter(
-      child: _buildHomeSectionCard(
-        context: context,
-        icon: Icons.extension_rounded,
-        iconBg: cs.secondaryContainer,
-        iconFg: cs.onSecondaryContainer,
-        title: 'Comic Source'.tl,
-        count: comicSources.length,
-        onTap: () {
-          context.to(() => const ComicSourcePage());
-        },
-        children: [
-          if (comicSources.isNotEmpty)
-            SizedBox(
-              width: double.infinity,
-              child: Wrap(
-                runSpacing: 7,
-                spacing: 7,
-                children: comicSources.map((e) {
-                  return Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 5,
-                    ),
-                    decoration: BoxDecoration(
-                      color: cs.surfaceContainerHigh,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(
-                        color: cs.outlineVariant.withValues(alpha: 0.32),
-                        width: 0.5,
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          width: 6,
-                          height: 6,
-                          decoration: BoxDecoration(
-                            color: cs.primary,
-                            shape: BoxShape.circle,
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          e,
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w500,
-                            color: cs.onSurface,
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
-                }).toList(),
-              ).paddingHorizontal(14).paddingBottom(14),
-            ),
-          if (_availableUpdates > 0)
-            Container(
-              padding: const EdgeInsets.symmetric(
-                horizontal: 10,
-                vertical: 5,
-              ),
-              decoration: BoxDecoration(
-                color: cs.primaryContainer.withValues(alpha: 0.65),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    Icons.update_rounded,
-                    color: cs.primary,
-                    size: 16,
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    "@c updates".tlParams({
-                      'c': _availableUpdates,
-                    }),
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                      color: cs.primary,
-                    ),
-                  ),
-                ],
-              ),
-            )
-                .toAlign(Alignment.centerLeft)
-                .paddingHorizontal(14)
-                .paddingBottom(12),
-        ],
-      ),
-    );
-  }
-}
-
 class _AnimatedDownloadingIcon extends StatefulWidget {
   const _AnimatedDownloadingIcon();
 
@@ -988,41 +1286,57 @@ class _ImageFavoritesState extends State<ImageFavorites> {
     final cs = Theme.of(context).colorScheme;
     bool hasData =
         imageFavoritesCompute != null && !imageFavoritesCompute!.isEmpty;
+    if (!hasData) {
+      return const SliverToBoxAdapter(child: SizedBox.shrink());
+    }
     return SliverToBoxAdapter(
-      child: _buildHomeSectionCard(
-        context: context,
-        icon: Icons.favorite_rounded,
-        iconBg: cs.errorContainer.withValues(alpha: 0.72),
-        iconFg: cs.onErrorContainer,
-        title: 'Image Favorites'.tl,
-        count: hasData ? imageFavoritesCompute!.count : null,
-        onTap: () {
-          context.to(() => const ImageFavoritesPage());
-        },
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          if (hasData)
-            Container(
-              margin: const EdgeInsets.fromLTRB(14, 0, 14, 10),
-              padding: const EdgeInsets.all(3),
-              decoration: BoxDecoration(
-                color: cs.surfaceContainerHighest.withValues(alpha: 0.65),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Row(
-                children: [
-                  Expanded(child: buildTypeButton(0, "Tags".tl)),
-                  Expanded(child: buildTypeButton(1, "Authors".tl)),
-                  Expanded(child: buildTypeButton(2, "Comics".tl)),
-                ],
+          _buildEditorialHeader(
+            context: context,
+            title: 'Image Favorites'.tl,
+            count: imageFavoritesCompute!.count,
+            onMore: () => context.to(() => const ImageFavoritesPage()),
+          ),
+          Container(
+            margin: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: cs.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(
+                color: cs.outlineVariant.withValues(alpha: 0.34),
+                width: 0.6,
               ),
             ),
-          if (hasData)
-            buildChart(switch (displayType) {
-              0 => imageFavoritesCompute!.tags,
-              1 => imageFavoritesCompute!.authors,
-              2 => imageFavoritesCompute!.comics,
-              _ => [],
-            }).paddingHorizontal(14).paddingBottom(14),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.all(3),
+                  decoration: BoxDecoration(
+                    color: cs.surfaceContainerHighest.withValues(alpha: 0.65),
+                    borderRadius: BorderRadius.circular(11),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(child: buildTypeButton(0, "Tags".tl)),
+                      Expanded(child: buildTypeButton(1, "Authors".tl)),
+                      Expanded(child: buildTypeButton(2, "Comics".tl)),
+                    ],
+                  ),
+                ),
+                buildChart(switch (displayType) {
+                  0 => imageFavoritesCompute!.tags,
+                  1 => imageFavoritesCompute!.authors,
+                  2 => imageFavoritesCompute!.comics,
+                  _ => [],
+                }),
+              ],
+            ),
+          ),
         ],
       ),
     );

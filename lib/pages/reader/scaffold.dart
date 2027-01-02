@@ -14,7 +14,7 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
 
   static const kTopBarHeight = 56.0;
 
-  static const kBottomBarHeight = 105.0;
+  static const kBottomBarHeight = 128.0;
 
   bool get isOpen => _isOpen;
 
@@ -387,216 +387,301 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
   }
 
   Widget buildBottom() {
-    // Use maxPage for display (excluding chapter comments page)
+    final cs = context.colorScheme;
     final displayPage = context.reader.page.clamp(1, context.reader.maxPage);
-    var text = "E${context.reader.chapter} : P$displayPage";
-    if (context.reader.widget.chapters == null) {
-      text = "P$displayPage";
+    final pageText = context.reader.widget.chapters != null
+        ? "E${context.reader.chapter} · $displayPage/${context.reader.maxPage}"
+        : "$displayPage/${context.reader.maxPage}";
+    final colorizeOn = appdata.settings.getReaderSetting(
+          context.reader.cid,
+          context.reader.type.sourceKey,
+          'enableColorization',
+        ) ==
+        true;
+
+    void toggleRotation() {
+      if (rotation == null) {
+        setState(() => rotation = false);
+        SystemChrome.setPreferredOrientations([
+          DeviceOrientation.portraitUp,
+          DeviceOrientation.portraitDown,
+        ]);
+      } else if (rotation == false) {
+        setState(() => rotation = true);
+        SystemChrome.setPreferredOrientations([
+          DeviceOrientation.landscapeLeft,
+          DeviceOrientation.landscapeRight,
+        ]);
+      } else {
+        setState(() => rotation = null);
+        SystemChrome.setPreferredOrientations(DeviceOrientation.values);
+      }
     }
 
-    final buttons = [
-      Tooltip(
-        message: "Collect the image".tl,
-        child: IconButton(
-          icon: Icon(isLiked() ? Icons.favorite : Icons.favorite_border),
-          onPressed: addImageFavorite,
-        ),
-      ),
-      if (App.isDesktop)
-        Tooltip(
-          message: "${"Full Screen".tl}(F12)",
-          child: IconButton(
-            icon: const Icon(Icons.fullscreen),
-            onPressed: () {
-              context.reader.fullscreen();
-            },
-          ),
-        ),
-      if (App.isAndroid)
-        Tooltip(
-          message: "AI 上色调色".tl,
-          child: IconButton(
-            icon: Icon(
-              appdata.settings.getReaderSetting(
-                        context.reader.cid,
-                        context.reader.type.sourceKey,
-                        'enableColorization',
-                      ) ==
-                      true
-                  ? Icons.palette
-                  : Icons.palette_outlined,
-              color: appdata.settings.getReaderSetting(
-                        context.reader.cid,
-                        context.reader.type.sourceKey,
-                        'enableColorization',
-                      ) ==
-                      true
-                  ? context.colorScheme.primary
-                  : null,
+    void showMoreSheet() {
+      showModalBottomSheet(
+        context: context,
+        builder: (sheetCtx) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 36,
+                  height: 4,
+                  margin: const EdgeInsets.only(bottom: 12),
+                  decoration: BoxDecoration(
+                    color: cs.onSurfaceVariant.withValues(alpha: 0.3),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+                ListTile(
+                  leading: Icon(context.reader.autoPageTurningTimer != null
+                      ? Icons.timer_rounded
+                      : Icons.timer_outlined),
+                  title: Text("Auto Page Turning".tl),
+                  trailing: Text(
+                    context.reader.autoPageTurningTimer != null ? '已开启' : '未开启',
+                    style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+                  ),
+                  onTap: () {
+                    Navigator.pop(sheetCtx);
+                    context.reader.autoPageTurning(
+                      context.reader.cid,
+                      context.reader.type,
+                    );
+                    update();
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.download_rounded),
+                  title: Text("Save Image".tl),
+                  onTap: () {
+                    Navigator.pop(sheetCtx);
+                    saveCurrentImage();
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.share_rounded),
+                  title: Text("Share".tl),
+                  onTap: () {
+                    Navigator.pop(sheetCtx);
+                    share();
+                  },
+                ),
+                if (App.isDesktop)
+                  ListTile(
+                    leading: const Icon(Icons.fullscreen_rounded),
+                    title: Text("Full Screen".tl),
+                    onTap: () {
+                      Navigator.pop(sheetCtx);
+                      context.reader.fullscreen();
+                    },
+                  ),
+              ],
             ),
-            onPressed: openColorizationPanel,
           ),
         ),
-      if (App.isAndroid)
-        Tooltip(
-          message: "Screen Rotation".tl,
-          child: IconButton(
-            icon: () {
-              if (rotation == null) {
-                return const Icon(Icons.screen_rotation);
-              } else if (rotation == false) {
-                return const Icon(Icons.screen_lock_portrait);
-              } else {
-                return const Icon(Icons.screen_lock_landscape);
-              }
-            }.call(),
-            onPressed: () {
-              if (rotation == null) {
-                setState(() {
-                  rotation = false;
-                });
-                SystemChrome.setPreferredOrientations([
-                  DeviceOrientation.portraitUp,
-                  DeviceOrientation.portraitDown,
-                ]);
-              } else if (rotation == false) {
-                setState(() {
-                  rotation = true;
-                });
-                SystemChrome.setPreferredOrientations([
-                  DeviceOrientation.landscapeLeft,
-                  DeviceOrientation.landscapeRight,
-                ]);
-              } else {
-                setState(() {
-                  rotation = null;
-                });
-                SystemChrome.setPreferredOrientations(DeviceOrientation.values);
-              }
-            },
-          ),
-        ),
-      Tooltip(
-        message: "Auto Page Turning".tl,
-        child: IconButton(
-          icon: context.reader.autoPageTurningTimer != null
-              ? const Icon(Icons.timer)
-              : const Icon(Icons.timer_sharp),
-          onPressed: () {
-            context.reader.autoPageTurning(
-              context.reader.cid,
-              context.reader.type,
-            );
-            update();
-          },
-        ),
-      ),
-      if (context.reader.widget.chapters != null)
-        Tooltip(
-          message: "Chapters".tl,
-          child: IconButton(
-            icon: const Icon(Icons.library_books),
-            onPressed: openChapterDrawer,
-          ),
-        ),
-      Tooltip(
-        message: "Save Image".tl,
-        child: IconButton(
-          icon: const Icon(Icons.download),
-          onPressed: saveCurrentImage,
-        ),
-      ),
-      Tooltip(
-        message: "Share".tl,
-        child: IconButton(icon: const Icon(Icons.share), onPressed: share),
-      ),
-    ];
+      );
+    }
 
-    Widget child = SizedBox(
-      height: kBottomBarHeight,
-      child: Column(
-        children: [
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              const SizedBox(width: 8),
-              IconButton.filledTonal(
-                onPressed: () => !isReversed
-                    ? context.reader.chapter > 1
-                          ? context.reader.toPrevChapter()
-                          : context.reader.toPage(1)
-                    : context.reader.chapter < context.reader.maxChapter
-                    ? context.reader.toNextChapter()
-                    : context.reader.toPage(context.reader.maxPage),
-                icon: const Icon(Icons.first_page),
-              ),
-              Expanded(child: buildSlider()),
-              IconButton.filledTonal(
-                onPressed: () => !isReversed
-                    ? context.reader.chapter < context.reader.maxChapter
-                          ? context.reader.toNextChapter()
-                          : context.reader.toPage(context.reader.maxPage)
-                    : context.reader.chapter > 1
-                    ? context.reader.toPrevChapter()
-                    : context.reader.toPage(1),
-                icon: const Icon(Icons.last_page),
-              ),
-              const SizedBox(width: 8),
-            ],
-          ),
-          LayoutBuilder(
-            builder: (context, constrains) {
-              final small = (constrains.maxWidth - buttons.length * 50) < 120;
-              return Row(
-                children: [
-                  if (!small)
-                    Container(
-                      height: 24,
-                      padding: const EdgeInsets.fromLTRB(6, 2, 6, 0),
-                      decoration: BoxDecoration(
-                        color: Theme.of(context).colorScheme.tertiaryContainer,
-                        borderRadius: BorderRadius.circular(8),
+    Widget dockAction({
+      required IconData icon,
+      required String label,
+      bool active = false,
+      bool showDot = false,
+      required VoidCallback onTap,
+    }) {
+      return Expanded(
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    Icon(
+                      icon,
+                      size: 21,
+                      color: active ? cs.primary : cs.onSurface,
+                    ),
+                    if (showDot)
+                      Positioned(
+                        right: -3,
+                        top: -2,
+                        child: Container(
+                          width: 7,
+                          height: 7,
+                          decoration: BoxDecoration(
+                            color: cs.primary,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
                       ),
-                      child: Center(child: Text(text)),
-                    ).paddingLeft(16),
-                  const Spacer(),
-                  for (var button in buttons)
-                    if (!small)
-                      button.paddingHorizontal(4)
-                    else
-                      ...[button, const Spacer()],
-                  if (!small)
-                    const SizedBox(width: 4),
+                  ],
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                    color: active ? cs.primary : cs.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    // 借鉴 Kotatsu / Panels / B漫 的悬浮双层毛玻璃底栏：
+    //  上层：圆角胶囊进度条 + 清晰页码；
+    //  下层：5 格带中文标签快捷按钮（目录 / AI调色 / 收藏 / 方向 / 更多），不再盲猜纯图标。
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        12 + context.padding.left,
+        0,
+        12 + context.padding.right,
+        10 + context.padding.bottom,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          BlurEffect(
+            blur: 20,
+            borderRadius: BorderRadius.circular(20),
+            child: Container(
+              height: 46,
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              decoration: BoxDecoration(
+                color: cs.surface.withValues(alpha: 0.90),
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(
+                  color: cs.outlineVariant.withValues(alpha: 0.42),
+                  width: 0.6,
+                ),
+              ),
+              child: Row(
+                children: [
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => !isReversed
+                        ? context.reader.chapter > 1
+                            ? context.reader.toPrevChapter()
+                            : context.reader.toPage(1)
+                        : context.reader.chapter < context.reader.maxChapter
+                            ? context.reader.toNextChapter()
+                            : context.reader.toPage(context.reader.maxPage),
+                    icon: const Icon(Icons.skip_previous_rounded, size: 20),
+                  ),
+                  Expanded(child: buildSlider()),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => !isReversed
+                        ? context.reader.chapter < context.reader.maxChapter
+                            ? context.reader.toNextChapter()
+                            : context.reader.toPage(context.reader.maxPage)
+                        : context.reader.chapter > 1
+                            ? context.reader.toPrevChapter()
+                            : context.reader.toPage(1),
+                    icon: const Icon(Icons.skip_next_rounded, size: 20),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    margin: const EdgeInsets.only(right: 6),
+                    decoration: BoxDecoration(
+                      color: cs.primaryContainer.withValues(alpha: 0.8),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      pageText,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: cs.onPrimaryContainer,
+                      ),
+                    ),
+                  ),
                 ],
-              );
-            },
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          BlurEffect(
+            blur: 20,
+            borderRadius: BorderRadius.circular(20),
+            child: Container(
+              height: 58,
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              decoration: BoxDecoration(
+                color: cs.surface.withValues(alpha: 0.92),
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(
+                  color: cs.outlineVariant.withValues(alpha: 0.42),
+                  width: 0.6,
+                ),
+              ),
+              child: Row(
+                children: [
+                  if (context.reader.widget.chapters != null)
+                    dockAction(
+                      icon: Icons.format_list_bulleted_rounded,
+                      label: '目录',
+                      onTap: openChapterDrawer,
+                    ),
+                  if (App.isAndroid)
+                    dockAction(
+                      icon: colorizeOn
+                          ? Icons.palette_rounded
+                          : Icons.palette_outlined,
+                      label: 'AI调色',
+                      active: colorizeOn,
+                      showDot: colorizeOn,
+                      onTap: openColorizationPanel,
+                    ),
+                  dockAction(
+                    icon: isLiked()
+                        ? Icons.favorite_rounded
+                        : Icons.favorite_border_rounded,
+                    label: '收藏',
+                    active: isLiked(),
+                    onTap: addImageFavorite,
+                  ),
+                  if (App.isAndroid)
+                    dockAction(
+                      icon: rotation == null
+                          ? Icons.screen_rotation_rounded
+                          : (rotation == false
+                              ? Icons.screen_lock_portrait_rounded
+                              : Icons.screen_lock_landscape_rounded),
+                      label: rotation == null
+                          ? '旋转'
+                          : (rotation == false ? '竖屏' : '横屏'),
+                      active: rotation != null,
+                      onTap: toggleRotation,
+                    ),
+                  dockAction(
+                    icon: Icons.more_horiz_rounded,
+                    label: '更多',
+                    onTap: showMoreSheet,
+                  ),
+                ],
+              ),
+            ),
           ),
         ],
-      ),
-    );
-
-    return BlurEffect(
-      blur: 18,
-      child: Container(
-        decoration: BoxDecoration(
-          color: context.colorScheme.surface.toOpacity(0.90),
-          border: isOpen
-              ? Border(
-                  top: BorderSide(
-                    color: context.colorScheme.outlineVariant.withValues(alpha: 0.42),
-                    width: 0.6,
-                  ),
-                )
-              : null,
-        ),
-        padding: EdgeInsets.only(bottom: context.padding.bottom),
-        child: Padding(
-          padding: EdgeInsets.only(
-            left: context.padding.left,
-            right: context.padding.right,
-          ),
-          child: child,
-        ),
       ),
     );
   }

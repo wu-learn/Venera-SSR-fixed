@@ -308,8 +308,6 @@ class _AppTabBarState extends State<AppTabBar> {
 
   static const tabPadding = EdgeInsets.symmetric(horizontal: 6, vertical: 6);
 
-  static const tabRadius = 8.0;
-
   _IndicatorPainter? painter;
 
   var scrollController = ScrollController();
@@ -360,9 +358,9 @@ class _AppTabBarState extends State<AppTabBar> {
     var old = painter;
     painter = _IndicatorPainter(
       controller: _controller,
-      color: context.colorScheme.primary,
+      color: context.colorScheme.primaryContainer.withValues(alpha: 0.85),
       padding: tabPadding,
-      radius: tabRadius,
+      radius: 11.0,
     );
     if (old != null && old.offsets != null && old.itemHeight != null) {
       painter!.update(old.offsets!, old.itemHeight!);
@@ -578,16 +576,15 @@ class _IndicatorPainter extends CustomPainter {
     assert(tabIndex <= maxTabIndex);
     var (tabLeft, tabRight) = (offsets![tabIndex], offsets![tabIndex + 1]);
 
-    const horizontalPadding = 12.0;
-
-    var rect = Rect.fromLTWH(
-      tabLeft + padding.left + horizontalPadding,
-      _AppTabBarState._kTabHeight - 3.6,
-      tabRight - tabLeft - padding.horizontal - horizontalPadding * 2,
-      3,
+    // 胶囊背景指示器（Kotatsu / B漫 风格）：取代老式 3px 细下划线
+    const hInset = 4.0;
+    const vInset = 7.0;
+    return Rect.fromLTWH(
+      tabLeft + hInset,
+      vInset,
+      math.max(24.0, tabRight - tabLeft - hInset * 2),
+      _AppTabBarState._kTabHeight - vInset * 2,
     );
-
-    return rect;
   }
 
   @override
@@ -604,8 +601,10 @@ class _IndicatorPainter extends CustomPainter {
     final Rect toRect = indicatorRect(size, to);
     _currentRect = Rect.lerp(fromRect, toRect, (value - from).abs());
     final Paint paint = Paint()..color = color;
-    final RRect rrect = RRect.fromRectAndCorners(_currentRect!,
-        topLeft: Radius.circular(radius), topRight: Radius.circular(radius));
+    final RRect rrect = RRect.fromRectAndRadius(
+      _currentRect!,
+      Radius.circular(radius),
+    );
     canvas.drawRRect(rrect, paint);
   }
 
