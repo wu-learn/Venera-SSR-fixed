@@ -140,7 +140,11 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
   void didUpdateWidget(ComicImage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.image != oldWidget.image) {
-      _resolveImage();
+      final samePage = widget.image is ReaderImageProvider &&
+          oldWidget.image is ReaderImageProvider &&
+          (widget.image as ReaderImageProvider).imageKey ==
+              (oldWidget.image as ReaderImageProvider).imageKey;
+      _resolveImage(forceGapless: samePage);
     }
   }
 

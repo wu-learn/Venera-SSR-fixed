@@ -717,6 +717,7 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
         comicSource: context.reader.type.sourceKey,
         onRefresh: () {
           if (mounted) {
+            context.reader.setImageCacheSize();
             update();
             context.reader.update();
           }

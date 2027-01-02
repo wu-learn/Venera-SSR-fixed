@@ -5,65 +5,41 @@ import ai.onnxruntime.OrtSession
 
 /**
  * 管理 ONNX Runtime 推理会话（session）生命周期。
- * 同一模型路径 + 同一执行后端（NNAPI / XNNPACK / CPU）只加载一次并缓存复用。
  *
- * 优化：
- *  - 在 Android ARM64 上优先尝试启用 onnxruntime-android 1.25.1 内置的 XNNPACK EP，
- *    对 FastViT / ConvNeXt 等标准 FP32 Conv+MatMul 网络可再提速 30%~80%，且不会像 NNAPI
- *    那样出现驱动偏色问题；如果当前模型或设备不支持 XNNPACK，自动无感回退纯 CPU EP。
+ * 稳定性加固（修复多图加载卡死/闪退）：
+ *  1) 明确关闭 MemoryPatternOptimization：避免动态/多桶尺寸下 ORT Arena 反复累积独立内存块导致 OOM；
+ *  2) 手机端默认走纯 CPU EP（ORT 1.25.1 MLAS ARM64），避免 XNNPACK 线程池争抢与工作区内存泄漏；
+ *  3) 同一时刻仅常驻一个模型会话，切换模型立即释放旧会话内存。
  */
 class ModelManager(private val env: OrtEnvironment) {
 
     private var currentPath: String? = null
     private val sessions = HashMap<String, OrtSession>()
 
-    private fun backendKey(useNnapi: Boolean, useXnnpack: Boolean): String = when {
-        useNnapi -> "nnapi"
-        useXnnpack -> "xnnpack"
-        else -> "cpu"
-    }
+    private fun backendKey(useNnapi: Boolean) = if (useNnapi) "nnapi" else "cpu"
 
     @Synchronized
     fun getSession(
         modelPath: String,
         useNnapi: Boolean,
-        preferXnnpack: Boolean = true,
+        preferXnnpack: Boolean = false,
     ): OrtSession {
         if (currentPath != modelPath) {
             releaseAll()
             currentPath = modelPath
         }
 
-        val useXnn = !useNnapi && preferXnnpack
-        val k = backendKey(useNnapi, useXnn)
+        val k = backendKey(useNnapi)
         sessions[k]?.let { return it }
-
-        if (useXnn) {
-            try {
-                val opts = OrtSession.SessionOptions()
-                try {
-                    opts.setIntraOpNumThreads(4)
-                    opts.setInterOpNumThreads(1)
-                    opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                    // 使用 XNNPACK 自带线程池时关闭 MLAS 忙等自旋，降低功耗与线程争抢
-                    opts.addConfigEntry("session.intra_op.allow_spinning", "0")
-                } catch (_: Throwable) {
-                }
-                opts.addXnnpack(mapOf("intra_op_num_threads" to "4"))
-                opts.addCPU(true)
-                val s = env.createSession(modelPath, opts)
-                sessions[k] = s
-                return s
-            } catch (_: Throwable) {
-                // XNNPACK 不兼容该模型或设备，自动回退纯 CPU EP
-            }
-        }
 
         val opts = OrtSession.SessionOptions()
         try {
             opts.setIntraOpNumThreads(4)
             opts.setInterOpNumThreads(1)
             opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            // 关闭 memory pattern：防止连续多页推理时原生堆按 shape 不断膨胀触发系统强杀
+            opts.setMemoryPatternOptimization(false)
+            opts.addConfigEntry("session.intra_op.allow_spinning", "0")
         } catch (_: Throwable) {
         }
         if (useNnapi) {

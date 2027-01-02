@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -12,21 +14,25 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.PriorityBlockingQueue
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
  * MethodChannel 桥接：Dart 侧通过 'colorize' 方法调用原生计算核心。
  *
- * 升级点：
- *  1) 优先级单线程推理队列：当前可见页 / 实时调色预览（priority=0，后进先出 LIFO 插队）
- *     永远优先于后台预上色任务（priority=1，先进先出 FIFO），快速翻页绝不卡死在旧页上；
- *  2) 原图已是彩页时直接零损原样返回原字节，不破坏官彩页与彩漫；
- *  3) 透传三阶封面画风 DNA、肤色三阶色卡、正片叠底、暗部变浅、饱和度/色温等全套调色参数。
+ * 防卡死/防 OOM 加固：
+ *  1) 有界优先级队列（最多排队 3 个推理任务）：快速滑动加载大量图片时自动淘汰最老的过时任务，
+ *     立刻回调 result.success(null) 并释放 imageBytes，杜绝内存堆爆；
+ *  2) 解码前先测原图尺寸（inJustDecodeBounds），超过 ~350 万像素的超大图按 inSampleSize 降采样，
+ *     避免单张 4K 扫图或超长韩漫直接吃掉 150MB+ Bitmap 内存；
+ *  3) 所有 Bitmap 严格在 finally 中回收，异常或 OOM 均安全返回而不崩进程。
  */
 class ColorizePlugin : MethodChannel.MethodCallHandler {
 
     companion object {
         const val CHANNEL = "com.github.kiastr.venera_ssr/colorize"
+        private const val MAX_QUEUED_COLORIZE_TASKS = 3
+        private const val MAX_DECODE_PIXELS = 3_500_000L
 
         fun registerWith(context: Context, messenger: BinaryMessenger) {
             val channel = MethodChannel(messenger, CHANNEL)
@@ -35,26 +41,48 @@ class ColorizePlugin : MethodChannel.MethodCallHandler {
     }
 
     private class PrioritizedTask(
-        val priority: Int, // 0 = 高优（当前屏/实时调色），1 = 低优（后台预上色）
+        val priority: Int, // 0 = 高优（当前屏/实时调色），1 = 低优（后台预上色），-1 = 控制指令
         val seq: Long,
+        val isColorize: Boolean,
+        val onDrop: (() -> Unit)? = null,
         val action: () -> Unit,
     ) : Comparable<PrioritizedTask> {
+        val handled = AtomicBoolean(false)
         override fun compareTo(other: PrioritizedTask): Int {
             if (priority != other.priority) return priority.compareTo(other.priority)
-            // 高优任务用 LIFO（最新翻到的页最先算）；低优预加载用 FIFO（按页码顺序算）
             return if (priority == 0) other.seq.compareTo(seq) else seq.compareTo(other.seq)
         }
     }
 
     private val context: Context
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val engine = ColorizeEngine()
+
+    private fun replySuccess(result: MethodChannel.Result, data: Any?) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            result.success(data)
+        } else {
+            mainHandler.post { result.success(data) }
+        }
+    }
+
+    private fun replyError(result: MethodChannel.Result, code: String, msg: String?) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            result.error(code, msg, null)
+        } else {
+            mainHandler.post { result.error(code, msg, null) }
+        }
+    }
     private val taskSeq = AtomicLong(0)
+    private val queueLock = Any()
     private val taskQueue = PriorityBlockingQueue<PrioritizedTask>()
     private val workerThread = Thread({
         while (!Thread.currentThread().isInterrupted) {
             try {
                 val task = taskQueue.take()
-                task.action()
+                if (task.handled.compareAndSet(false, true)) {
+                    task.action()
+                }
             } catch (_: InterruptedException) {
                 break
             } catch (_: Throwable) {
@@ -70,8 +98,39 @@ class ColorizePlugin : MethodChannel.MethodCallHandler {
         this.context = context
     }
 
-    private fun submitTask(priority: Int, action: () -> Unit) {
-        taskQueue.put(PrioritizedTask(priority, taskSeq.incrementAndGet(), action))
+    private fun submitTask(
+        priority: Int,
+        isColorize: Boolean = false,
+        onDrop: (() -> Unit)? = null,
+        action: () -> Unit,
+    ) {
+        val dropped = ArrayList<PrioritizedTask>()
+        synchronized(queueLock) {
+            if (isColorize) {
+                val pending = taskQueue.filter { it.isColorize && !it.handled.get() }
+                if (pending.size >= MAX_QUEUED_COLORIZE_TASKS) {
+                    // 优先淘汰低优预加载任务，其次淘汰最旧的高优滑过任务
+                    val victim = pending
+                        .filter { it.priority > 0 }
+                        .minByOrNull { it.seq }
+                        ?: if (priority == 0) pending.minByOrNull { it.seq } else null
+                    if (victim != null && taskQueue.remove(victim) && victim.handled.compareAndSet(false, true)) {
+                        dropped.add(victim)
+                    } else if (priority > 0) {
+                        // 队列已满且当前是低优预加载，直接丢弃本次预加载
+                        onDrop?.invoke()
+                        return
+                    }
+                }
+            }
+            taskQueue.put(PrioritizedTask(priority, taskSeq.incrementAndGet(), isColorize, onDrop, action))
+        }
+        for (d in dropped) {
+            try {
+                d.onDrop?.invoke()
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     @Volatile
@@ -85,6 +144,28 @@ class ColorizePlugin : MethodChannel.MethodCallHandler {
                 }
             }
         }
+    }
+
+    /** 探测图片尺寸并在总像素超过 350 万时使用 2 的幂次降采样解码，防止超大扫图 OOM。 */
+    private fun decodeBoundedBitmap(imageBytes: ByteArray): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, bounds)
+        val w = bounds.outWidth
+        val h = bounds.outHeight
+        if (w <= 0 || h <= 0) {
+            return BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
+        }
+        var sample = 1
+        var pixels = w.toLong() * h.toLong()
+        while (pixels > MAX_DECODE_PIXELS && sample < 8) {
+            sample *= 2
+            pixels = (w / sample).toLong() * (h / sample).toLong()
+        }
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        return BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, opts)
     }
 
     private fun asFloatArray(raw: Any?): FloatArray? {
@@ -106,29 +187,51 @@ class ColorizePlugin : MethodChannel.MethodCallHandler {
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         if (call.method == "resetSession") {
-            engine.resetSession()
-            result.success(null)
+            // 丢弃队列中尚未开始的旧模型上色任务，立即释放内存
+            val dropped = ArrayList<PrioritizedTask>()
+            synchronized(queueLock) {
+                val iter = taskQueue.iterator()
+                while (iter.hasNext()) {
+                    val t = iter.next()
+                    if (t.isColorize && t.handled.compareAndSet(false, true)) {
+                        iter.remove()
+                        dropped.add(t)
+                    }
+                }
+            }
+            for (d in dropped) {
+                try {
+                    d.onDrop?.invoke()
+                } catch (_: Throwable) {
+                }
+            }
+            submitTask(-1) {
+                synchronized(inferenceLock) {
+                    engine.resetSession()
+                }
+                replySuccess(result, null)
+            }
             return
         }
         if (call.method == "clearRawCache") {
             engine.clearRawCache()
-            result.success(null)
+            replySuccess(result, null)
             return
         }
         if (call.method == "copyUri") {
             val uri = call.argument<String>("uri")
             val destPath = call.argument<String>("destPath")
             if (uri == null || destPath == null) {
-                result.error("BAD_ARGS", "uri / destPath required", null)
+                replyError(result, "BAD_ARGS", "uri / destPath required")
                 return
             }
-            submitTask(0) {
+            submitTask(-1) {
                 try {
                     val resolver = context.contentResolver
                     val srcUri = Uri.parse(uri)
                     val input = resolver.openInputStream(srcUri)
                     if (input == null) {
-                        result.error("COPY_FAILED", "Cannot open input stream for $uri", null)
+                        replyError(result, "COPY_FAILED", "Cannot open input stream for $uri")
                         return@submitTask
                     }
                     var total = 0L
@@ -145,9 +248,9 @@ class ColorizePlugin : MethodChannel.MethodCallHandler {
                             output.flush()
                         }
                     }
-                    result.success(total)
+                    replySuccess(result, total)
                 } catch (e: Throwable) {
-                    result.error("COPY_FAILED", e.message ?: "unknown error", null)
+                    replyError(result, "COPY_FAILED", e.message ?: "unknown error")
                 }
             }
             return
@@ -155,15 +258,15 @@ class ColorizePlugin : MethodChannel.MethodCallHandler {
         if (call.method == "probeModel") {
             val modelPath = call.argument<String>("modelPath")
             if (modelPath == null) {
-                result.error("BAD_ARGS", "modelPath required", null)
+                replyError(result, "BAD_ARGS", "modelPath required")
                 return
             }
-            submitTask(0) {
+            submitTask(-1) {
                 try {
-                    val type = engine.probeModelType(modelPath)
-                    result.success(type)
+                    val type = synchronized(inferenceLock) { engine.probeModelType(modelPath) }
+                    replySuccess(result, type)
                 } catch (e: Throwable) {
-                    result.error("PROBE_FAILED", e.message ?: "unknown error", null)
+                    replyError(result, "PROBE_FAILED", e.message ?: "unknown error")
                 }
             }
             return
@@ -181,7 +284,6 @@ class ColorizePlugin : MethodChannel.MethodCallHandler {
         val paletteB = call.argument<Double>("paletteB")?.toFloat()
         val paletteSat = call.argument<Double>("paletteSat")?.toFloat()
 
-        // v8 升级参数
         val longSide = call.argument<Int>("longSide") ?: 512
         val saturation = call.argument<Double>("saturation")?.toFloat() ?: 0.94f
         val warmth = call.argument<Double>("warmth")?.toFloat() ?: 0.0f
@@ -214,36 +316,41 @@ class ColorizePlugin : MethodChannel.MethodCallHandler {
             pageKey = pageKey,
         )
 
-        submitTask(priority) {
+        submitTask(
+            priority = priority,
+            isColorize = true,
+            onDrop = { replySuccess(result, null) },
+        ) {
+            var inputBitmap: Bitmap? = null
+            var outBitmap: Bitmap? = null
             try {
                 ensureOpenCv()
                 if (!openCvReady) {
-                    result.error("OPENCV_FAILED", "OpenCV native libs failed to load", null)
+                    replyError(result, "OPENCV_FAILED", "OpenCV native libs failed to load")
                     return@submitTask
                 }
-                val inputBitmap = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
-                    ?: run {
-                        result.error("DECODE_FAILED", "无法解码输入图片", null)
-                        return@submitTask
-                    }
-                // 自动跳过官方彩页/全彩漫（阈值 12% 彩色像素，避免被 2% 彩色汉化组水印误触发）
+                inputBitmap = decodeBoundedBitmap(imageBytes)
+                if (inputBitmap == null) {
+                    replyError(result, "DECODE_FAILED", "无法解码输入图片")
+                    return@submitTask
+                }
                 if (skipIfColored && type != "esrgan" && engine.isAlreadyColored(inputBitmap)) {
-                    inputBitmap.recycle()
-                    result.success(imageBytes)
+                    replySuccess(result, imageBytes)
                     return@submitTask
                 }
-                val outBitmap = synchronized(inferenceLock) {
+                outBitmap = synchronized(inferenceLock) {
                     engine.colorize(
                         inputBitmap, modelPath, type, useNnapi, params,
                     )
                 }
                 val baos = ByteArrayOutputStream()
-                outBitmap.compress(Bitmap.CompressFormat.JPEG, 94, baos)
-                inputBitmap.recycle()
-                outBitmap.recycle()
-                result.success(baos.toByteArray())
+                outBitmap.compress(Bitmap.CompressFormat.JPEG, 92, baos)
+                replySuccess(result, baos.toByteArray())
             } catch (e: Throwable) {
-                result.error("COLORIZE_FAILED", e.message ?: "unknown error", null)
+                replyError(result, "COLORIZE_FAILED", e.message ?: "unknown error")
+            } finally {
+                try { inputBitmap?.recycle() } catch (_: Throwable) {}
+                try { outBitmap?.recycle() } catch (_: Throwable) {}
             }
         }
     }

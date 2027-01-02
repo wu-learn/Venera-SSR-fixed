@@ -19,6 +19,7 @@ class _ColorizationSettingsState extends State<ColorizationSettings> {
   List<String> _modelUrls = [];
   bool _usingCustom = false;
   String _selectedVariant = ColorizationModelManager.defaultVariantId;
+  Map<String, bool> _variantDownloaded = {};
 
   @override
   void initState() {
@@ -29,9 +30,13 @@ class _ColorizationSettingsState extends State<ColorizationSettings> {
   Future<void> _refreshModelStatus() async {
     final usingCustom = await ColorizationModelManager.isCustomModelActive();
     final customName = await ColorizationModelManager.getCustomModelName();
+    final variant = await ColorizationModelManager.getSelectedVariant();
     final urls = await ColorizationModelManager.getModelUrls();
     final downloaded = await ColorizationModelManager.isModelDownloaded;
-    final variant = await ColorizationModelManager.getSelectedVariant();
+    final statusMap = <String, bool>{};
+    for (final v in ColorizationModelManager.modelVariants) {
+      statusMap[v.id] = await ColorizationModelManager.isVariantDownloaded(v.id);
+    }
     if (mounted) {
       setState(() {
         _customModelName = customName;
@@ -39,6 +44,7 @@ class _ColorizationSettingsState extends State<ColorizationSettings> {
         _isModelDownloaded = downloaded;
         _usingCustom = usingCustom;
         _selectedVariant = variant;
+        _variantDownloaded = statusMap;
       });
     }
   }
@@ -84,9 +90,10 @@ class _ColorizationSettingsState extends State<ColorizationSettings> {
       }
     } finally {
       _isDownloading = false;
-      // 模型文件已变更，失效原生会话缓存并刷新服务路径缓存
+      // 模型文件已变更，失效原生会话缓存、递增版本号并刷新服务路径缓存
       await ColorizationService.instance.resetNativeSession();
       await ColorizationService.instance.checkModelAvailable();
+      ColorizationService.instance.bumpRevision();
       await _refreshModelStatus();
       if (mounted) {
         setState(() {
@@ -106,6 +113,7 @@ class _ColorizationSettingsState extends State<ColorizationSettings> {
     // 让服务感知模型已删除（重置 _modelPath，校验文件不存在）
     await ColorizationService.instance.resetNativeSession();
     await ColorizationService.instance.checkModelAvailable();
+    ColorizationService.instance.bumpRevision();
     await _refreshModelStatus();
     if (mounted) {
       context.showMessage(message: "Model deleted".tl);
@@ -159,7 +167,7 @@ class _ColorizationSettingsState extends State<ColorizationSettings> {
       }
 
       if (written < ColorizationModelManager.validModelMinSize) {
-        await File(tempPath).delete().catchError((_) {});
+        await File(tempPath).delete().catchError((_) => File(tempPath));
         if (mounted) context.showMessage(message: "File too small, invalid model".tl);
         return;
       }
@@ -171,7 +179,7 @@ class _ColorizationSettingsState extends State<ColorizationSettings> {
       final fallbackType =
           ColorizationModelManager.variantById(_selectedVariant).type;
 
-      // 记账为自选模型 + 失效原生会话缓存 + 清空上色缓存 + 让服务立即感知新路径
+      // 记账为自选模型 + 失效原生会话缓存 + 清空上色缓存 + 通知阅读器重绘
       await ColorizationModelManager.markCustomModelActive(
         xFile.name,
         type: probedType ?? fallbackType,
@@ -179,6 +187,7 @@ class _ColorizationSettingsState extends State<ColorizationSettings> {
       await ColorizationService.instance.resetNativeSession();
       await ColorizationService.instance.clearCache();
       await ColorizationService.instance.checkModelAvailable();
+      ColorizationService.instance.bumpRevision();
       await _refreshModelStatus();
       if (mounted) {
         context.showMessage(
@@ -217,6 +226,7 @@ class _ColorizationSettingsState extends State<ColorizationSettings> {
     await ColorizationModelManager.clearCustomModelSelection();
     await ColorizationService.instance.resetNativeSession();
     await ColorizationService.instance.checkModelAvailable();
+    ColorizationService.instance.bumpRevision();
     await _refreshModelStatus();
     if (mounted) context.showMessage(message: "Reverted to built-in model".tl);
   }
@@ -226,7 +236,7 @@ class _ColorizationSettingsState extends State<ColorizationSettings> {
     await showInputDialog(
       context: context,
       title: "Add Mirror URL".tl,
-      hintText: "https://.../deoldify.onnx",
+      hintText: "https://.../model.onnx",
       confirmText: "Add".tl,
       onConfirm: (url) async {
         await ColorizationModelManager.addModelUrl(url);
@@ -294,27 +304,34 @@ class _ColorizationSettingsState extends State<ColorizationSettings> {
                     ],
                   ),
                   const SizedBox(height: 8),
-                  // 模型变体选择器（仅切换下载源，推理逻辑不变）
+                  // 模型变体选择器（仅保留实测验证的 2 款 2026 纯 FP32 漫画模型；点击内置变体时同步退出自选模型覆盖）
                   Wrap(
                     spacing: 8,
+                    runSpacing: 8,
                     children:
                         ColorizationModelManager.modelVariants.map((v) {
-                          final selected = _selectedVariant == v.id;
+                          final selected = !_usingCustom && _selectedVariant == v.id;
+                          final isDl = _variantDownloaded[v.id] == true;
                           return ChoiceChip(
-                            label: Text(v.label.tl),
+                            label: Text('${v.label.tl}${isDl ? ' ✓' : ''}'),
                             selected: selected,
                             onSelected: (_) async {
+                              if (_isDownloading) return;
+                              // 关键修复：切换内置变体时必须退出自选外部模型覆盖，
+                              // 否则 custom_model.onnx 会永久劫持推理且隐藏下载按钮！
+                              if (_usingCustom) {
+                                await ColorizationModelManager
+                                    .clearCustomModelSelection();
+                              }
                               await ColorizationModelManager.setSelectedVariant(
                                 v.id,
                               );
-                              // 切换变体：丢弃旧模型会话、清空上色磁盘缓存（不同模型输出不同）、
-                              // 再清 Flutter 内存图片缓存 + 重置已加载页面的上色状态，
-                              // 否则回到阅读页看到的还是上一个模型渲染并缓存的图片（表现为“换模型没效果”）。
                               await ColorizationService.instance.resetNativeSession();
                               await ColorizationService.instance.clearCache();
                               await ColorizationService.instance.checkModelAvailable();
                               PaintingBinding.instance.imageCache.clear();
                               PaintingBinding.instance.imageCache.clearLiveImages();
+                              ColorizationService.instance.bumpRevision();
                               ComicImage.clear();
                               await _refreshModelStatus();
                             },
@@ -527,6 +544,9 @@ class _ColorizationSettingsState extends State<ColorizationSettings> {
           trailing: const Icon(Icons.delete_sweep),
           onTap: () async {
             await ColorizationService.instance.clearCache();
+            PaintingBinding.instance.imageCache.clear();
+            PaintingBinding.instance.imageCache.clearLiveImages();
+            ColorizationService.instance.bumpRevision();
             if (mounted) {
               context.showMessage(message: "Colorization cache cleared".tl);
             }

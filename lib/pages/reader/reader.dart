@@ -258,6 +258,21 @@ class _ReaderState extends State<Reader>
   }
 
   void setImageCacheSize() async {
+    final colorizeOn = appdata.settings.getReaderSetting(
+          cid,
+          type.sourceKey,
+          'enableColorization',
+        ) ==
+        true;
+    if (colorizeOn && App.isAndroid) {
+      // 开启 AI 上色时原生 ONNX 会话已常驻 ~300-450MB，严格限制 Flutter 解码图缓存为 80MB / 20张，
+      // 防止多图连续滑动时与原生内存叠加触发 Android LMK 强杀闪退。
+      PaintingBinding.instance.imageCache.maximumSizeBytes = 80 << 20;
+      PaintingBinding.instance.imageCache.maximumSize = 20;
+      Log.info("Reader", "Colorization active: cap image cache to 80MB / 20 images");
+      return;
+    }
+    PaintingBinding.instance.imageCache.maximumSize = 1000;
     var availableRAM = await MemoryInfo.getFreePhysicalMemorySize();
     if (availableRAM == null) return;
     int maxImageCacheSize;
@@ -283,12 +298,14 @@ class _ReaderState extends State<Reader>
       fullscreen();
     }
     autoPageTurningTimer?.cancel();
+    ColorizationService.instance.cancelLowPriorityPrefetches();
     focusNode.dispose();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     stopVolumeEvent();
     Future.microtask(() {
       DataSync().onDataChanged();
     });
+    PaintingBinding.instance.imageCache.maximumSize = 1000;
     PaintingBinding.instance.imageCache.maximumSizeBytes = 100 << 20;
     disposeReaderWindow();
     super.dispose();
@@ -301,18 +318,15 @@ class _ReaderState extends State<Reader>
       focusNode: focusNode,
       autofocus: true,
       onKeyEvent: onKeyEvent,
-      child: Overlay(
-        initialEntries: [
-          OverlayEntry(
-            builder: (context) {
-              return _ReaderScaffold(
-                child: _ReaderGestureDetector(
-                  child: _ReaderImages(key: Key(chapter.toString())),
-                ),
-              );
-            },
+      // 使用 Overlay.wrap 代替 Overlay(initialEntries: ...)：
+      // Overlay(initialEntries) 仅在首次挂载读取一次，后续 reader.update() 不会重建子树；
+      // Overlay.wrap 会在每次 rebuild 时自动 markNeedsBuild，确保调色面板/设置修改即时刷新画面。
+      child: Overlay.wrap(
+        child: _ReaderScaffold(
+          child: _ReaderGestureDetector(
+            child: _ReaderImages(key: Key(chapter.toString())),
           ),
-        ],
+        ),
       ),
     );
   }

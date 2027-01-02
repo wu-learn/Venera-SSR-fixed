@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as path;
@@ -90,14 +90,35 @@ class ColorizationService {
   /// single-flight：同一缓存键的并发请求共享一次推理
   final Map<String, Future<Uint8List?>> _inFlight = {};
 
-  /// 高优/低优双并发槽：允许最多 3 个请求排队进入原生优先级队列
-  static const int _maxConcurrentTasks = 3;
+  /// 单调递增调色/模型版本号：每次调色滑块或切换模型递增，通知阅读器强制重载当前页
+  final ValueNotifier<int> revisionNotifier = ValueNotifier<int>(0);
 
-  /// 缓存版本号（v8：MLC-v6 / ColorUNet / 高频正片叠底 / 封面三阶画风）
-  static const String _cacheVersion = 'v8';
+  int get revision => revisionNotifier.value;
+
+  void bumpRevision() {
+    revisionNotifier.value = revisionNotifier.value + 1;
+  }
+
+  /// 严格单并发进入原生 ORT，彻底避免多张大图 ByteArray 同时压垮内存
+  static const int _maxConcurrentTasks = 1;
+
+  /// 有界排队上限：快速滑动时只保留最近 3 个高优可见页和 1 个低优预加载，其余立即淘汰释放内存
+  static const int _maxHighQueued = 3;
+  static const int _maxLowQueued = 1;
+
+  /// 缓存版本号（v9：纯 FP32 ColorUNet + 定桶防 OOM + 调色实时生效）
+  static const String _cacheVersion = 'v9';
 
   int _runningTasks = 0;
-  final List<Function> _taskQueue = [];
+  final List<_QueuedColorTask> _highQueue = [];
+  final List<_QueuedColorTask> _lowQueue = [];
+
+  /// 取消所有尚未执行的后台低优先级预上色任务（滑动/调色/切章时调用，释放内存）
+  void cancelLowPriorityPrefetches() {
+    while (_lowQueue.isNotEmpty) {
+      _lowQueue.removeLast().drop();
+    }
+  }
 
   /// 每部漫画的封面三阶画风 DNA 缓存（cid@sourceKey → CoverPalette?）
   final Map<String, CoverPalette?> _coverPalettes = {};
@@ -193,9 +214,40 @@ class ColorizationService {
         await cacheDirectory.create(recursive: true);
       }
       _modelPath = await ColorizationModelManager.ensureModelAvailable();
+      unawaited(ColorizationModelManager.cleanupLegacyModels());
+      unawaited(_trimDiskCacheIfNeeded());
     } catch (e) {
       Log.error('Colorization', 'Colorization init error: $e');
     }
+  }
+
+  /// 控制上色磁盘缓存体积（超过 220MB 时按最久未改淘汰到 ~140MB，避免长久使用占满存储）
+  Future<void> _trimDiskCacheIfNeeded() async {
+    if (_cacheDir == null) return;
+    try {
+      final dir = Directory(_cacheDir!);
+      if (!await dir.exists()) return;
+      final entries = <(File, int, DateTime)>[];
+      int total = 0;
+      await for (final entity in dir.list()) {
+        if (entity is File) {
+          final stat = await entity.stat();
+          total += stat.size;
+          entries.add((entity, stat.size, stat.modified));
+        }
+      }
+      const maxBytes = 220 * 1024 * 1024;
+      const targetBytes = 140 * 1024 * 1024;
+      if (total <= maxBytes) return;
+      entries.sort((a, b) => a.$3.compareTo(b.$3));
+      for (final item in entries) {
+        if (total <= targetBytes) break;
+        try {
+          await item.$1.delete();
+          total -= item.$2;
+        } catch (_) {}
+      }
+    } catch (_) {}
   }
 
   Future<bool> checkModelAvailable({String? variantOverride}) async {
@@ -361,28 +413,32 @@ class ColorizationService {
       return inflight;
     }
 
-    final future = _enqueueTask(() async {
-      try {
-        final result = await _colorizeOnNative(
-          imageBytes,
-          modelPath,
-          modelType,
-          effParams,
-          palette: activePalette,
-          pageKey: cacheKey,
-          priority: priority,
-        );
-        if (result != null) {
-          await _saveToCache(fullKey, result);
+    final future = _enqueueTask(
+      () async {
+        try {
+          final result = await _colorizeOnNative(
+            imageBytes,
+            modelPath,
+            modelType,
+            effParams,
+            palette: activePalette,
+            pageKey: cacheKey,
+            priority: priority,
+          );
+          if (result != null) {
+            await _saveToCache(fullKey, result);
+          }
+          return result;
+        } catch (e, s) {
+          Log.error('Colorization', 'Colorization processing error: $e\n$s');
+          return null;
+        } finally {
+          _inFlight.remove(fullKey);
         }
-        return result;
-      } catch (e, s) {
-        Log.error('Colorization', 'Colorization processing error: $e\n$s');
-        return null;
-      } finally {
-        _inFlight.remove(fullKey);
-      }
-    }, highPriority: priority == 0);
+      },
+      highPriority: priority == 0,
+      onDrop: () => _inFlight.remove(fullKey),
+    );
     _inFlight[fullKey] = future;
     return future;
   }
@@ -395,11 +451,16 @@ class ColorizationService {
     required String eid,
   }) async {
     try {
-      final sk = sourceKey ?? '';
-      if (appdata.settings.getReaderSetting(cid, sk, 'enableColorization') != true) {
+      // 有可见页排队时跳过后台预加载，绝不抢占内存与 CPU
+      if (_highQueue.isNotEmpty) return;
+      final settingSk =
+          (sourceKey == null || sourceKey.isEmpty) ? 'local' : sourceKey;
+      if (appdata.settings.getReaderSetting(
+              cid, settingSk, 'enableColorization') !=
+          true) {
         return;
       }
-      final params = ColorizationParams.forComic(cid, sk);
+      final params = ColorizationParams.forComic(cid, settingSk);
       if (!await checkModelAvailable(variantOverride: params.variantOverride)) {
         return;
       }
@@ -422,9 +483,9 @@ class ColorizationService {
       }
       if (rawBytes == null || rawBytes.isEmpty) return;
 
-      CoverPalette? palette = getCachedPalette(cid, sk);
+      CoverPalette? palette = getCachedPalette(cid, settingSk);
       if (palette == null && params.stylePreset == 'cover') {
-        palette = await paletteForComic(cid, sk);
+        palette = await paletteForComic(cid, settingSk);
       }
 
       await processImage(
@@ -442,36 +503,61 @@ class ColorizationService {
   Future<T?> _enqueueTask<T>(
     Future<T?> Function() task, {
     bool highPriority = true,
-  }) async {
+    VoidCallback? onDrop,
+  }) {
     final completer = Completer<T?>();
-    void runner() async {
-      _runningTasks++;
-      try {
-        final result = await task();
-        completer.complete(result);
-      } catch (e) {
-        completer.completeError(e);
-      } finally {
-        _runningTasks--;
-        _nextTask();
-      }
-    }
+    final item = _QueuedColorTask(
+      run: () async {
+        _runningTasks++;
+        try {
+          final result = await task();
+          if (!completer.isCompleted) completer.complete(result);
+        } catch (e, s) {
+          if (!completer.isCompleted) completer.completeError(e, s);
+        } finally {
+          _runningTasks--;
+          _nextTask();
+        }
+      },
+      onDrop: () {
+        onDrop?.call();
+        if (!completer.isCompleted) completer.complete(null);
+      },
+    );
 
     if (highPriority) {
-      // 高优任务插队到队列最前
-      _taskQueue.insert(0, runner);
+      // 高优任务：最新请求优先；超 3 个淘汰最老已滑过的请求并释放其 imageBytes 引用
+      while (_lowQueue.isNotEmpty) {
+        _lowQueue.removeLast().drop();
+      }
+      _highQueue.insert(0, item);
+      while (_highQueue.length > _maxHighQueued) {
+        _highQueue.removeLast().drop();
+      }
     } else {
-      _taskQueue.add(runner);
+      // 低优预加载：如果已有高优任务或已有排队预加载，直接丢弃旧预加载保留最新 1 个
+      if (_highQueue.isNotEmpty) {
+        item.drop();
+        return completer.future;
+      }
+      while (_lowQueue.length >= _maxLowQueued) {
+        _lowQueue.removeAt(0).drop();
+      }
+      _lowQueue.add(item);
     }
     _nextTask();
     return completer.future;
   }
 
   void _nextTask() {
-    if (_runningTasks < _maxConcurrentTasks && _taskQueue.isNotEmpty) {
-      final task = _taskQueue.removeAt(0);
-      task();
+    if (_runningTasks >= _maxConcurrentTasks) return;
+    _QueuedColorTask? next;
+    if (_highQueue.isNotEmpty) {
+      next = _highQueue.removeAt(0);
+    } else if (_lowQueue.isNotEmpty) {
+      next = _lowQueue.removeAt(0);
     }
+    next?.run();
   }
 
   Future<Uint8List?> processFile({
@@ -522,5 +608,19 @@ class ColorizationService {
     } catch (e) {
       return 0;
     }
+  }
+}
+
+class _QueuedColorTask {
+  final VoidCallback run;
+  final VoidCallback onDrop;
+  bool _dropped = false;
+
+  _QueuedColorTask({required this.run, required this.onDrop});
+
+  void drop() {
+    if (_dropped) return;
+    _dropped = true;
+    onDrop();
   }
 }

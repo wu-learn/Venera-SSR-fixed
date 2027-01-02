@@ -34,9 +34,11 @@ class _ColorizationTuningSheetState extends State<_ColorizationTuningSheet> {
   late int _longSide;
   late String _variantOverride;
 
-  List<ColorizationModelVariant> _downloadedVariants = [];
+  Set<String> _downloadedIds = {};
   bool _hasAnyModel = false;
   CoverPalette? _coverPalette;
+  String? _liveHint;
+  Timer? _hintTimer;
 
   String get _cid => widget.comicId;
   String get _src => widget.comicSource;
@@ -46,6 +48,21 @@ class _ColorizationTuningSheetState extends State<_ColorizationTuningSheet> {
     super.initState();
     _loadFromSettings();
     _loadAsyncStatus();
+  }
+
+  @override
+  void dispose() {
+    _hintTimer?.cancel();
+    super.dispose();
+  }
+
+  void _flashHint(String msg) {
+    _hintTimer?.cancel();
+    if (!mounted) return;
+    setState(() => _liveHint = msg);
+    _hintTimer = Timer(const Duration(milliseconds: 1100), () {
+      if (mounted) setState(() => _liveHint = null);
+    });
   }
 
   void _loadFromSettings() {
@@ -71,11 +88,21 @@ class _ColorizationTuningSheetState extends State<_ColorizationTuningSheet> {
     pal ??= await ColorizationService.instance.paletteForComic(_cid, _src);
     if (mounted) {
       setState(() {
-        _downloadedVariants = downloaded;
+        _downloadedIds = downloaded.map((v) => v.id).toSet();
         _hasAnyModel = anyAvail;
         _coverPalette = pal;
       });
     }
+  }
+
+  void _triggerReload() {
+    ColorizationService.instance.cancelLowPriorityPrefetches();
+    PaintingBinding.instance.imageCache.clear();
+    PaintingBinding.instance.imageCache.clearLiveImages();
+    // 递增调色版本号：同时通知单页 PhotoViewGallery 与连续模式 ComicImage 立刻以新参数重载画面
+    ColorizationService.instance.bumpRevision();
+    widget.onRefresh();
+    _flashHint('已应用到本书 · 正在重绘');
   }
 
   void _applySetting(String key, dynamic value, {bool triggerReload = true}) {
@@ -83,8 +110,7 @@ class _ColorizationTuningSheetState extends State<_ColorizationTuningSheet> {
     appdata.settings.setReaderSetting(_cid, _src, key, value);
     appdata.saveData();
     if (triggerReload) {
-      ComicImage.clear();
-      widget.onRefresh();
+      _triggerReload();
     }
   }
 
@@ -94,8 +120,7 @@ class _ColorizationTuningSheetState extends State<_ColorizationTuningSheet> {
       appdata.settings.setReaderSetting(_cid, _src, k, v);
     });
     appdata.saveData();
-    ComicImage.clear();
-    widget.onRefresh();
+    _triggerReload();
   }
 
   void _resetComicColorSettings() {
@@ -209,7 +234,7 @@ class _ColorizationTuningSheetState extends State<_ColorizationTuningSheet> {
                                 borderRadius: BorderRadius.circular(6),
                               ),
                               child: Text(
-                                '跟随当前漫画',
+                                _liveHint ?? '跟随当前漫画',
                                 style: TextStyle(
                                   fontSize: 10,
                                   color: cs.onPrimaryContainer,
@@ -275,6 +300,17 @@ class _ColorizationTuningSheetState extends State<_ColorizationTuningSheet> {
                         );
                       }).toList(),
                     ),
+                    if (_stylePreset == 'cover' &&
+                        (_coverPalette == null || !_coverPalette!.isValid)) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        '当前漫画无彩色封面，建议直接点选「清透水彩 / 粉彩柔光 / 冷峻电影」立刻看风格变化',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 12),
 
                     // 2. 肤色三阶色卡（亮/灰/暗对号入座）
@@ -316,6 +352,17 @@ class _ColorizationTuningSheetState extends State<_ColorizationTuningSheet> {
                         );
                       }).toList(),
                     ),
+                    if (_stylePreset == 'cover' &&
+                        (_coverPalette == null || !_coverPalette!.isValid)) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        '当前漫画无彩色封面，建议直接点选「清透水彩 / 粉彩柔光 / 冷峻电影」立刻看风格变化',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 12),
 
                     // 3. 实时调色滑块（松手 50ms 瞬时刷新，不重跑 AI）
@@ -334,8 +381,8 @@ class _ColorizationTuningSheetState extends State<_ColorizationTuningSheet> {
                     _sliderRow(
                       label: '饱和度',
                       value: _saturation,
-                      min: 0.30,
-                      max: 1.40,
+                      min: 0.20,
+                      max: 1.60,
                       display: _saturation.toStringAsFixed(2),
                       onChanged: (v) => setState(() => _saturation = v),
                       onChangeEnd: (v) =>
@@ -344,8 +391,8 @@ class _ColorizationTuningSheetState extends State<_ColorizationTuningSheet> {
                     _sliderRow(
                       label: '暗部变浅',
                       value: _toneLift,
-                      min: -0.20,
-                      max: 0.60,
+                      min: -0.30,
+                      max: 0.70,
                       display: '${(_toneLift * 100).round()}%',
                       onChanged: (v) => setState(() => _toneLift = v),
                       onChangeEnd: (v) =>
@@ -354,8 +401,8 @@ class _ColorizationTuningSheetState extends State<_ColorizationTuningSheet> {
                     _sliderRow(
                       label: '色温冷暖',
                       value: _warmth,
-                      min: -15.0,
-                      max: 15.0,
+                      min: -25.0,
+                      max: 25.0,
                       display: _warmth >= 0
                           ? '+${_warmth.round()} 暖'
                           : '${_warmth.round()} 冷',
@@ -398,44 +445,44 @@ class _ColorizationTuningSheetState extends State<_ColorizationTuningSheet> {
                       ],
                     ),
 
-                    // 5. 单本模型快速切换（已下载多模型时展示）
-                    if (_downloadedVariants.length > 1) ...[
-                      const SizedBox(height: 12),
-                      _sectionTitle('本书专用模型'),
-                      const SizedBox(height: 6),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: [
+                    // 5. 单本模型快速切换（始终列出两款精选 2026 模型，未下载的点击直达模型管理下载）
+                    const SizedBox(height: 12),
+                    _sectionTitle('本书专用模型（2026 精选两款）'),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        ChoiceChip(
+                          label: const Text('跟随全局', style: TextStyle(fontSize: 12)),
+                          selected: _variantOverride.isEmpty,
+                          visualDensity: VisualDensity.compact,
+                          onSelected: (_) {
+                            setState(() => _variantOverride = '');
+                            _applySetting('colorizationVariantOverride', '');
+                          },
+                        ),
+                        for (final v in ColorizationModelManager.modelVariants)
                           ChoiceChip(
-                            label: const Text('跟随全局', style: TextStyle(fontSize: 12)),
-                            selected: _variantOverride.isEmpty,
+                            label: Text(
+                              '${v.id == 'mlc-v6' ? 'MLC-v6 (主力)' : 'ColorUNet-61M (极速/密网点)'}'
+                              '${_downloadedIds.contains(v.id) ? '' : ' · 未下载'}',
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                            selected: _variantOverride == v.id,
                             visualDensity: VisualDensity.compact,
                             onSelected: (_) {
-                              setState(() => _variantOverride = '');
-                              _applySetting('colorizationVariantOverride', '');
+                              if (!_downloadedIds.contains(v.id)) {
+                                Navigator.of(context).pop();
+                                context.to(() => const ColorizationSettings());
+                                return;
+                              }
+                              setState(() => _variantOverride = v.id);
+                              _applySetting('colorizationVariantOverride', v.id);
                             },
                           ),
-                          for (final v in _downloadedVariants)
-                            ChoiceChip(
-                              label: Text(
-                                v.id == 'mlc-v6'
-                                    ? 'MLC-v6 (推荐)'
-                                    : v.id == 'colorunet-61m'
-                                        ? 'ColorUNet-61M (密网点)'
-                                        : v.id,
-                                style: const TextStyle(fontSize: 12),
-                              ),
-                              selected: _variantOverride == v.id,
-                              visualDensity: VisualDensity.compact,
-                              onSelected: (_) {
-                                setState(() => _variantOverride = v.id);
-                                _applySetting('colorizationVariantOverride', v.id);
-                              },
-                            ),
-                        ],
-                      ),
-                    ],
+                      ],
+                    ),
 
                     const SizedBox(height: 12),
                     Row(

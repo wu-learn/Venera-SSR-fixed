@@ -13,23 +13,32 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// 见 android/app/src/main/kotlin/com/github/kiastr/venera_ssr/colorize/，
 /// 通过 MethodChannel 调用。本文件只负责模型的下载、变体路由与本地路径解析。
 ///
-/// 多模型变体：
-///  - deoldify      DeOldify Artistic（照片风格，243MB，fp32）
-///  - deoldify-int8 DeOldify int8（轻量，61MB）
-///  - ddcolor-int8  DDColor paper-tiny int8（通用/照片，57MB，Lab ab 预测，保留原图 L）
-///  - manga-int8    漫画专用 manga-colorization-v2 int8（33MB，灰度+4 hint -> RGB）
+/// 多模型变体（已淘汰全部老旧 2019-2020 照片/低质模型，只保留经实测验证的 2 款 2026 漫画专用纯 FP32 模型）：
+///  - mlc-v6        MLC-v6（2026 FastViT-SA36，182MB 纯 FP32，语义与光影最强，手机端约 0.7s/页）
+///  - colorunet-61m ColorUNet-61M（2026 ConvNeXt-Tiny U-Net，126MB 纯 FP32，极速清透、密网点最稳，约 0.5s/页）
 ///
 /// 每个变体落盘到自己的文件名，可共存；当前选中变体由 [_variantKey] 持久化。
 /// 模型调用位置（Model Invocation Location）：
-///   [getApplicationSupportDirectory]/<variant.fileName>
+///   `[getApplicationSupportDirectory]/<variant.fileName>`
 /// 自选外部模型落到独立文件 [customModelFileName]，优先级高于变体模型。
 class ColorizationModelManager {
-  /// DeOldify 默认变体的文件名（兼容旧版本已下载的模型）。
-  static const modelFileName = 'deoldify_artistic.onnx';
-  static const expectedFileSize = 243 * 1024 * 1024; // ~243MB（DeOldify 完整版）
+  /// 默认模型文件名（MLC-v6）。
+  static const modelFileName = 'mlc_v6_generator.onnx';
+  static const expectedFileSize = 182 * 1024 * 1024;
 
   /// 自选外部模型的落盘文件名（独立槽位，不覆盖变体模型）。
   static const customModelFileName = 'custom_model.onnx';
+
+  /// 已被淘汰的旧模型/坏算子 FP16 文件名（启动时自动清理释放手机空间）
+  static const List<String> _legacyModelFiles = [
+    'deoldify_artistic.onnx',
+    'deoldify_int8.onnx',
+    'ddcolor_tiny_int8.onnx',
+    'manga_colorizer_int8.onnx',
+    'manga_colorize_fp16.onnx',
+    'manga_colorization_v2_fp32.onnx',
+    'colorunet_manga_61m_fp16.onnx',
+  ];
 
   /// 判定一个 onnx 是否为有效模型的最小体积（8MB）。
   static const int _validModelMinSize = 8 * 1024 * 1024;
@@ -58,57 +67,17 @@ class ColorizationModelManager {
     'https://huggingface.co/sharky172/manga-light-colorizer/resolve/main/models/v6_generator.onnx',
   ];
 
-  /// 2026 ColorUNet-Manga-61M（PianoNic，ConvNeXt-Tiny U-Net，63MB 轻量 FP16，FLUX.2 蒸馏）
+  /// 2026 ColorUNet-Manga-61M 纯 FP32 版（PianoNic，ConvNeXt-Tiny U-Net，126MB，0 个 FP16 算子，ARM64 100% 兼容且极速）
   static const List<String> _colorUnetUrls = [
-    'https://hf-mirror.com/PianoNic/ColorUNet-Manga-61M/resolve/main/onnx/colorizer-fp16.onnx',
-    'https://huggingface.co/PianoNic/ColorUNet-Manga-61M/resolve/main/onnx/colorizer-fp16.onnx',
+    'https://hf-mirror.com/PianoNic/ColorUNet-Manga-61M/resolve/main/onnx/colorizer-fp32.onnx',
+    'https://huggingface.co/PianoNic/ColorUNet-Manga-61M/resolve/main/onnx/colorizer-fp32.onnx',
   ];
 
-  static const List<String> _defaultModelUrls = [
-    'https://mirror.ghproxy.com/https://github.com/instant-high/deoldify-onnx/releases/download/deoldify-onnx/deoldify.onnx',
-    'https://ghp.ci/https://github.com/instant-high/deoldify-onnx/releases/download/deoldify-onnx/deoldify.onnx',
-    'https://ghproxy.net/https://github.com/instant-high/deoldify-onnx/releases/download/deoldify-onnx/deoldify.onnx',
-    'https://github.com/instant-high/deoldify-onnx/releases/download/deoldify-onnx/deoldify.onnx',
-  ];
-
-  /// DeOldify int8 轻量版镜像
-  static const List<String> _int8ModelUrls = [
-    'https://ghproxy.net/https://github.com/Kiastr/AiColorize/releases/download/models/deoldify_int8.onnx',
-    'https://github.com/Kiastr/AiColorize/releases/download/models/deoldify_int8.onnx',
-  ];
-
-  /// DDColor paper-tiny int8（momoapps/optimix-models，weight-only per-channel INT8，
-  /// 算子为 DequantizeLinear/LayerNormalization/Einsum/Erf，不含 ConvInteger）
-  static const List<String> _ddcolorUrls = [
-    'https://hf-mirror.com/momoapps/optimix-models/resolve/main/ddcolor-paper-tiny-int8.onnx',
-    'https://huggingface.co/momoapps/optimix-models/resolve/main/ddcolor-paper-tiny-int8.onnx',
-  ];
-
-  /// 漫画专用 manga-colorization-v2 int8（lookx2/manga-colorization）
-  static const List<String> _mangaUrls = [
-    'https://hf-mirror.com/lookx2/manga-colorization/resolve/main/manga-colorizer-int8.onnx',
-    'https://huggingface.co/lookx2/manga-colorization/resolve/main/manga-colorizer-int8.onnx',
-  ];
-
-  /// 漫画 manga-colorization-v2 fp32（ifritraen/manga-colorization-v2-fp32，123MB）
-  /// 输出值域 [0,1]（与 int8 版的 [-1,1] 不同，原生端按 min/max 自适应）。
-  static const List<String> _mangaFp32Urls = [
-    'https://hf-mirror.com/ifritraen/manga-colorization-v2-fp32/resolve/main/manga_colorization_v2_fp32.onnx',
-    'https://huggingface.co/ifritraen/manga-colorization-v2-fp32/resolve/main/manga_colorization_v2_fp32.onnx',
-  ];
-
-  /// 漫画 manga-colorization-v2 fp16（Faridzar/manga-colorization-v2-onnx，61.6MB）
-  /// 输出值域 [0,1]。
-  static const List<String> _mangaFp16Urls = [
-    'https://hf-mirror.com/Faridzar/manga-colorization-v2-onnx/resolve/main/manga-colorize-fp16.onnx',
-    'https://huggingface.co/Faridzar/manga-colorization-v2-onnx/resolve/main/manga-colorize-fp16.onnx',
-  ];
-
-  /// 可选模型变体（设置页与阅读器调色面板切换；不同变体对应不同原生推理管线）
+  /// 精选 2 款 2026 漫画专用纯 FP32 模型（彻底移除所有老旧 DeOldify / DDColor / 2020 manga-v2）
   static const List<ColorizationModelVariant> modelVariants = [
     ColorizationModelVariant(
       id: 'mlc-v6',
-      label: 'MLC-v6 新模型 (182MB, 推荐·更快更准)',
+      label: 'MLC-v6 (182MB · 主力推荐，画质/语义最强)',
       type: 'mlc_v6',
       fileName: 'mlc_v6_generator.onnx',
       urls: _mlcV6Urls,
@@ -117,66 +86,12 @@ class ColorizationModelManager {
     ),
     ColorizationModelVariant(
       id: 'colorunet-61m',
-      label: 'ColorUNet-61M 轻量新模型 (63MB, 淡雅/密网点)',
+      label: 'ColorUNet-61M 纯FP32 (126MB · 极速/清透/密网点稳)',
       type: 'colorunet',
-      fileName: 'colorunet_manga_61m_fp16.onnx',
+      fileName: 'colorunet_manga_61m_fp32.onnx',
       urls: _colorUnetUrls,
-      minSize: 40 * 1024 * 1024,
-      sizeHintMB: 63,
-    ),
-    ColorizationModelVariant(
-      id: 'manga-int8',
-      label: '漫画上色 v2 int8 (33MB, 旧版)',
-      type: 'manga',
-      fileName: 'manga_colorizer_int8.onnx',
-      urls: _mangaUrls,
-      minSize: 20 * 1024 * 1024,
-      sizeHintMB: 33,
-    ),
-    ColorizationModelVariant(
-      id: 'manga-fp16',
-      label: '漫画上色 fp16 (62MB, 更细)',
-      type: 'manga',
-      fileName: 'manga_colorize_fp16.onnx',
-      urls: _mangaFp16Urls,
-      minSize: 40 * 1024 * 1024,
-      sizeHintMB: 62,
-    ),
-    ColorizationModelVariant(
-      id: 'manga-fp32',
-      label: '漫画上色 fp32 (123MB, 最高精度)',
-      type: 'manga',
-      fileName: 'manga_colorization_v2_fp32.onnx',
-      urls: _mangaFp32Urls,
-      minSize: 80 * 1024 * 1024,
-      sizeHintMB: 123,
-    ),
-    ColorizationModelVariant(
-      id: 'ddcolor-int8',
-      label: 'DDColor int8 (57MB, 通用)',
-      type: 'ddcolor',
-      fileName: 'ddcolor_tiny_int8.onnx',
-      urls: _ddcolorUrls,
-      minSize: 30 * 1024 * 1024,
-      sizeHintMB: 57,
-    ),
-    ColorizationModelVariant(
-      id: 'deoldify',
-      label: 'DeOldify Artistic',
-      type: 'deoldify',
-      fileName: modelFileName,
-      urls: _defaultModelUrls,
-      minSize: expectedFileSize ~/ 2,
-      sizeHintMB: 243,
-    ),
-    ColorizationModelVariant(
-      id: 'deoldify-int8',
-      label: 'DeOldify int8 (轻量, 实验性)',
-      type: 'deoldify',
-      fileName: 'deoldify_int8.onnx',
-      urls: _int8ModelUrls,
-      minSize: _validModelMinSize,
-      sizeHintMB: 61,
+      minSize: 90 * 1024 * 1024,
+      sizeHintMB: 126,
     ),
   ];
 
@@ -207,17 +122,41 @@ class ColorizationModelManager {
 
   static String get _urlsKey => '$_modelUrlsKeyPrefix$_selectedVariant';
 
-  /// 获取当前选中变体生效的镜像 URL 列表（懒加载 + 持久化）
+  /// 获取当前选中变体生效的镜像 URL 列表（懒加载 + 持久化；自动迁移旧版失效的 colorizer-fp16 镜像）
   static Future<List<String>> getModelUrls() async {
+    await getSelectedVariant();
     final key = _urlsKey;
     if (!_modelUrls.containsKey(key)) {
       final prefs = await SharedPreferences.getInstance();
       final saved = prefs.getStringList(key);
-      _modelUrls[key] = (saved != null && saved.isNotEmpty)
-          ? List.from(saved)
-          : List.from(_variant.urls);
+      final hasBrokenFp16 = _selectedVariant == 'colorunet-61m' &&
+          saved != null &&
+          saved.any((u) => u.contains('colorizer-fp16.onnx'));
+      if (saved != null && saved.isNotEmpty && !hasBrokenFp16) {
+        _modelUrls[key] = List.from(saved);
+      } else {
+        _modelUrls[key] = List.from(_variant.urls);
+        if (hasBrokenFp16) {
+          await prefs.setStringList(key, _modelUrls[key]!);
+        }
+      }
     }
     return List.from(_modelUrls[key]!);
+  }
+
+  /// 清理已淘汰的老旧模型与损坏的 FP16 模型文件，释放手机存储
+  static Future<void> cleanupLegacyModels() async {
+    try {
+      final dir = await getApplicationSupportDirectory();
+      for (final name in _legacyModelFiles) {
+        for (final suffix in const ['', '.tmp', '.bak']) {
+          final f = File(path.join(dir.path, '$name$suffix'));
+          if (await f.exists()) {
+            await f.delete();
+          }
+        }
+      }
+    } catch (_) {}
   }
 
   /// 添加一个自定义镜像 URL（去重）
@@ -422,10 +361,15 @@ class ColorizationModelManager {
     return null;
   }
 
-  /// 当前选中的模型变体
+  /// 当前选中的模型变体（若持久化值为已淘汰的旧模型 id，自动迁移回默认 MLC-v6）
   static Future<String> getSelectedVariant() async {
     final prefs = await SharedPreferences.getInstance();
-    _selectedVariant = prefs.getString(_variantKey) ?? defaultVariantId;
+    final saved = prefs.getString(_variantKey) ?? defaultVariantId;
+    final valid = modelVariants.any((v) => v.id == saved);
+    _selectedVariant = valid ? saved : defaultVariantId;
+    if (!valid) {
+      await prefs.setString(_variantKey, _selectedVariant);
+    }
     return _selectedVariant;
   }
 

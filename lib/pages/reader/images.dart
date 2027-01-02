@@ -23,6 +23,7 @@ class _ReaderImagesState extends State<_ReaderImages> {
 
   @override
   void dispose() {
+    ColorizationService.instance.cancelLowPriorityPrefetches();
     super.dispose();
     ImageDownloader.cancelAllLoadingImages();
   }
@@ -201,15 +202,33 @@ class _GalleryModeState extends State<_GalleryMode>
 
   int fingers = 0;
 
+  Timer? _preColorizeTimer;
+
+  void _onColorRevisionChanged() {
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
   @override
   void initState() {
     reader = context.reader;
     controller = PageController(initialPage: reader.page);
     reader._imageViewController = this;
+    ColorizationService.instance.revisionNotifier.addListener(_onColorRevisionChanged);
     Future.microtask(() {
       context.readerScaffold.setFloatingButton(0);
     });
     super.initState();
+  }
+
+  @override
+  void dispose() {
+    ColorizationService.instance.revisionNotifier.removeListener(_onColorRevisionChanged);
+    _preColorizeTimer?.cancel();
+    keyRepeatTimer?.cancel();
+    controller.dispose();
+    super.dispose();
   }
 
   /// Get the range of images for the given page. [page] is 1-based.
@@ -247,6 +266,35 @@ class _GalleryModeState extends State<_GalleryMode>
   }
 
   void cache(int startPage) {
+    final colorizeOn = App.isAndroid &&
+        appdata.settings.getReaderSetting(
+              reader.cid,
+              reader.type.sourceKey,
+              'enableColorization',
+            ) ==
+            true;
+    if (colorizeOn) {
+      // 开启 AI 上色时禁止调用 precacheImage（会同步触发前后页高优 AI 推理与大 Bitmap 解码导致卡死/OOM）；
+      // 仅预下载后 2 页原图，并在翻页停稳 350ms 后低优预上色下 1 页。
+      final maxAhead = math.min(preCacheCount, 2);
+      for (int i = startPage + 1; i <= startPage + maxAhead; i++) {
+        if (i <= totalPages && !isChapterCommentsPage(i)) {
+          _cachePage(i, false);
+        }
+      }
+      _preColorizeTimer?.cancel();
+      final nextPage = startPage + 1;
+      if (nextPage <= totalPages && !isChapterCommentsPage(nextPage)) {
+        _preColorizeTimer = Timer(const Duration(milliseconds: 350), () {
+          if (!mounted) return;
+          final (startIndex, endIndex) = getPageImagesRange(nextPage);
+          if (startIndex < endIndex) {
+            _preColorizeImage(startIndex + 1, context);
+          }
+        });
+      }
+      return;
+    }
     for (int i = startPage - 1; i <= startPage + preCacheCount; i++) {
       if (i == startPage ||
           i <= 0 ||
@@ -304,6 +352,7 @@ class _GalleryModeState extends State<_GalleryMode>
         }
       },
       child: PhotoViewGallery.builder(
+        gaplessPlayback: true,
         backgroundDecoration: BoxDecoration(color: context.colorScheme.surface),
         reverse: reader.mode == ReaderMode.galleryRightToLeft,
         scrollDirection: reader.mode == ReaderMode.galleryTopToBottom
@@ -691,22 +740,34 @@ class _ContinuousModeState extends State<_ContinuousMode>
 
   bool isZoomedIn = false;
   bool isLongPressing = false;
+  Timer? _preColorizeTimer;
+
+  void _onColorRevisionChanged() {
+    if (!mounted) return;
+    cached.fillRange(0, cached.length, false);
+    setState(() {});
+  }
 
   @override
   void initState() {
     reader = context.reader;
     reader._imageViewController = this;
+    ColorizationService.instance.revisionNotifier.addListener(_onColorRevisionChanged);
     itemPositionsListener.itemPositions.addListener(onPositionChanged);
     cached = List.filled(reader.maxPage + 2, false);
     Future.delayed(
       const Duration(milliseconds: 100),
-      () => cacheImages(reader.page),
+      () {
+        if (mounted) cacheImages(reader.page);
+      },
     );
     super.initState();
   }
 
   @override
   void dispose() {
+    ColorizationService.instance.revisionNotifier.removeListener(_onColorRevisionChanged);
+    _preColorizeTimer?.cancel();
     itemPositionsListener.itemPositions.removeListener(onPositionChanged);
     super.dispose();
   }
@@ -783,14 +844,30 @@ class _ContinuousModeState extends State<_ContinuousMode>
   }
 
   void cacheImages(int current) {
-    for (int i = current + 1; i <= current + preCacheCount; i++) {
+    final colorizeOn = App.isAndroid &&
+        appdata.settings.getReaderSetting(
+              reader.cid,
+              reader.type.sourceKey,
+              'enableColorization',
+            ) ==
+            true;
+    final ahead = colorizeOn ? math.min(preCacheCount, 2) : preCacheCount;
+    for (int i = current + 1; i <= current + ahead; i++) {
       if (i <= reader.maxPage && !cached[i]) {
         _preDownloadImage(i, context);
-        // 竖屏连续下拉模式：顺带低优先级后台预上色后 2 页，滑动到下一页时 0ms 瞬出彩图
-        if (i <= current + 2) {
-          _preColorizeImage(i, context);
-        }
         cached[i] = true;
+      }
+    }
+    if (colorizeOn) {
+      // 防抖 350ms：快速下拉大量图片时绝不疯狂堆积后台 AI 任务，停稳后再预上色下 1 页
+      _preColorizeTimer?.cancel();
+      final nextPage = current + 1;
+      if (nextPage <= reader.maxPage) {
+        _preColorizeTimer = Timer(const Duration(milliseconds: 350), () {
+          if (mounted) {
+            _preColorizeImage(nextPage, context);
+          }
+        });
       }
     }
   }
@@ -1218,6 +1295,7 @@ ImageProvider _createImageProviderFromKey(
     reader.cid,
     reader.eid,
     reader.page,
+    colorRevision: ColorizationService.instance.revision,
   );
 }
 
