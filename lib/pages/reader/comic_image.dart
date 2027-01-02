@@ -424,23 +424,26 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
         );
         return result;
       } else {
-        // build progress
+        final double? progress = (_loadingProgress != null &&
+                _loadingProgress!.expectedTotalBytes != null &&
+                _loadingProgress!.expectedTotalBytes! > 0)
+            ? (_loadingProgress!.cumulativeBytesLoaded /
+                    _loadingProgress!.expectedTotalBytes!)
+                .clamp(0.0, 1.0)
+            : null;
+        final bool isIndeterminate = progress == null || progress >= 0.99;
+        final cs = context.colorScheme;
         return SizedBox(
           width: width,
           height: height,
           child: Center(
             child: SizedBox(
-              width: 24,
-              height: 24,
+              width: 22,
+              height: 22,
               child: CircularProgressIndicator(
-                strokeWidth: 3,
-                backgroundColor: context.colorScheme.surfaceContainer,
-                value: (_loadingProgress != null &&
-                        _loadingProgress!.expectedTotalBytes != null &&
-                        _loadingProgress!.expectedTotalBytes! != 0)
-                    ? _loadingProgress!.cumulativeBytesLoaded /
-                        _loadingProgress!.expectedTotalBytes!
-                    : 0,
+                strokeWidth: 2.2,
+                backgroundColor: cs.surfaceContainerHigh,
+                value: isIndeterminate ? null : progress,
               ),
             ),
           ),

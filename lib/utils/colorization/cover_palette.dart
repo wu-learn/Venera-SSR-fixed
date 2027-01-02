@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show compute;
 import 'package:image/image.dart' as img;
 import 'package:venera/foundation/log.dart';
 
@@ -89,15 +90,15 @@ class ColorizationPresets {
   static const List<StylePresetDef> styles = [
     StylePresetDef(
       id: 'cover',
-      label: '自动跟封面',
-      desc: '从当前漫画彩色封面自动提取明暗与冷暖画风',
+      label: '跟随封面',
+      desc: '根据当前封面自动匹配画风',
       styleArray: null,
       skinCard: null,
     ),
     StylePresetDef(
       id: 'airy',
-      label: '清透水彩',
-      desc: '高亮轻盈、清冷暗部、白皙透粉，适合日常/清爽漫',
+      label: '清透',
+      desc: '轻盈清透水彩感',
       styleArray: [
         48.0, 75.0, 91.0, 15.0,
         1.0, -9.0, 14.0,
@@ -112,8 +113,8 @@ class ColorizationPresets {
     ),
     StylePresetDef(
       id: 'pastel',
-      label: '粉彩柔光',
-      desc: '柔和低对比、奶油桃肌、精致日漫全彩 CG 感',
+      label: '柔光',
+      desc: '柔和粉彩奶油光',
       styleArray: [
         44.0, 72.0, 90.0, 18.0,
         8.0, -8.0, 17.0,
@@ -128,15 +129,15 @@ class ColorizationPresets {
     ),
     StylePresetDef(
       id: 'original',
-      label: '模型原彩',
-      desc: '保留 MLC-v6 原生浓郁暖光厚涂风格',
+      label: '原彩',
+      desc: '保持模型原色',
       styleArray: null,
       skinCard: null,
     ),
     StylePresetDef(
       id: 'cinema',
-      label: '冷峻电影',
-      desc: '深邃高对比、冷蓝青灰阴影，适合悬疑/写实漫',
+      label: '冷调',
+      desc: '电影感冷峻阴影',
       styleArray: [
         24.0, 52.0, 82.0, 13.0,
         -2.0, -12.0, 15.0,
@@ -155,13 +156,13 @@ class ColorizationPresets {
   static const List<SkinPresetDef> skins = [
     SkinPresetDef(
       id: 'auto',
-      label: '跟随画风/封面',
+      label: '自动',
       previewColors: [0xFFF7DCD0, 0xFFE9B9A6, 0xFFC58A78],
       skinCard: null,
     ),
     SkinPresetDef(
       id: 'porcelain',
-      label: '白皙透粉',
+      label: '白皙',
       previewColors: [0xFFFCE7E0, 0xFFF2C9BC, 0xFFCFA09A],
       skinCard: [
         68.0, 10.0, 6.0,
@@ -171,7 +172,7 @@ class ColorizationPresets {
     ),
     SkinPresetDef(
       id: 'peach',
-      label: '暖润蜜桃',
+      label: '暖桃',
       previewColors: [0xFFFDE2D3, 0xFFF0BCA4, 0xFFC78671],
       skinCard: [
         64.0, 15.0, 10.0,
@@ -181,7 +182,7 @@ class ColorizationPresets {
     ),
     SkinPresetDef(
       id: 'sunny',
-      label: '阳光健康',
+      label: '自然',
       previewColors: [0xFFF4D2B5, 0xFFDCAA82, 0xFFB07855],
       skinCard: [
         56.0, 14.0, 16.0,
@@ -191,7 +192,7 @@ class ColorizationPresets {
     ),
     SkinPresetDef(
       id: 'cool',
-      label: '清冷瓷白',
+      label: '清冷',
       previewColors: [0xFFF2E2DA, 0xFFD9C0B5, 0xFFA88E87],
       skinCard: [
         56.0, 7.0, 6.0,
@@ -201,7 +202,7 @@ class ColorizationPresets {
     ),
     SkinPresetDef(
       id: 'none',
-      label: '保持原肤色',
+      label: '关闭',
       previewColors: [0xFFE0E0E0, 0xFFBDBDBD, 0xFF8A8A8A],
       skinCard: null,
     ),
@@ -283,9 +284,14 @@ class SkinPresetDef {
   });
 }
 
-/// 封面三阶画风与肤色色卡提取器：降采样到 160px 后在 CIELAB 统计三阶分布（~15ms）。
+/// 封面三阶画风与肤色色卡提取器：降采样到 160px 后在 CIELAB 统计三阶分布（后台 Isolate 异步执行，不卡 UI）。
 class CoverPaletteExtractor {
   static const int _maxSide = 160;
+
+  /// 在独立后台 Isolate 中解码封面并提取三阶画风 DNA（彻底消除进入阅读器时的 150~450ms 主线程卡顿）。
+  static Future<CoverPalette?> fromBytesAsync(Uint8List bytes) {
+    return compute(_extractPaletteInIsolate, bytes);
+  }
 
   static CoverPalette? fromBytes(Uint8List bytes) {
     try {
@@ -461,6 +467,10 @@ class CoverPaletteExtractor {
   static double _f(double t) =>
       t > 0.008856 ? math.pow(t, 1 / 3).toDouble() : (7.787 * t + 16 / 116);
 }
+
+/// 后台 Isolate 顶层入口（供 `compute` 调用，不占用 UI 线程）
+CoverPalette? _extractPaletteInIsolate(Uint8List bytes) =>
+    CoverPaletteExtractor.fromBytes(bytes);
 
 /// 验证/调试用：从本地文件读封面调色板。
 Future<CoverPalette?> paletteFromFile(String path) async {

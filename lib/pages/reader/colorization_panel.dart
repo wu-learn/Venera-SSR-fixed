@@ -36,7 +36,6 @@ class _ColorizationTuningSheetState extends State<_ColorizationTuningSheet> {
 
   Set<String> _downloadedIds = {};
   bool _hasAnyModel = false;
-  CoverPalette? _coverPalette;
   String? _liveHint;
   Timer? _hintTimer;
   int _activeTab = 0;
@@ -85,24 +84,21 @@ class _ColorizationTuningSheetState extends State<_ColorizationTuningSheet> {
     final anyAvail = await ColorizationService.instance.checkModelAvailable(
       variantOverride: _variantOverride,
     );
-    var pal = ColorizationService.instance.getCachedPalette(_cid, _src);
-    pal ??= await ColorizationService.instance.paletteForComic(_cid, _src);
     if (mounted) {
       setState(() {
         _downloadedIds = downloaded.map((v) => v.id).toSet();
         _hasAnyModel = anyAvail;
-        _coverPalette = pal;
       });
     }
   }
 
   void _triggerReload() {
     ColorizationService.instance.cancelLowPriorityPrefetches();
-    PaintingBinding.instance.imageCache.clear();
-    PaintingBinding.instance.imageCache.clearLiveImages();
+    // 不再全局清空 PaintingBinding.instance.imageCache（避免把首页/书架/详情页封面缓存全部打空），
+    // 通过递增 colorRevision 精确触发当前阅读器页面的无闪烁热刷新（命中原生 6 页 rawPredCache ~30ms 秒刷）
     ColorizationService.instance.bumpRevision();
     widget.onRefresh();
-    _flashHint('已应用到本书 · 正在重绘');
+    _flashHint('已应用到本书 · 瞬时重绘');
   }
 
   void _applySetting(String key, dynamic value, {bool triggerReload = true}) {
@@ -165,50 +161,31 @@ class _ColorizationTuningSheetState extends State<_ColorizationTuningSheet> {
     }
   }
 
-  String get _coverStatusText {
-    if (!_hasAnyModel) return '尚未下载上色模型，切到「画质与模型」下载';
-    final pal = _coverPalette;
-    if (pal == null || !pal.isValid) return '封面为黑白或暂未加载 · 可选预设画风';
-    if (pal.hasSkinCard) {
-      return '已提取封面画风与肤色色卡 (L=${pal.lP50.round()}, C=${pal.cP65.round()})';
-    }
-    return '已提取封面三阶画风 (L=${pal.lP50.round()}, C=${pal.cP65.round()})';
-  }
-
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final maxH = MediaQuery.of(context).size.height * 0.44;
+    final maxH = MediaQuery.of(context).size.height * 0.40;
 
     Widget segTab(int idx, String label) {
       final on = _activeTab == idx;
       return Expanded(
         child: InkWell(
-          borderRadius: BorderRadius.circular(9),
+          borderRadius: BorderRadius.circular(8),
           onTap: () => setState(() => _activeTab = idx),
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 160),
             padding: const EdgeInsets.symmetric(vertical: 6),
             decoration: BoxDecoration(
               color: on ? cs.surface : Colors.transparent,
-              borderRadius: BorderRadius.circular(9),
-              boxShadow: on
-                  ? [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.08),
-                        blurRadius: 4,
-                        offset: const Offset(0, 1),
-                      ),
-                    ]
-                  : null,
+              borderRadius: BorderRadius.circular(8),
             ),
             child: Center(
               child: Text(
                 label,
                 style: TextStyle(
-                  fontSize: 12.5,
+                  fontSize: 13,
                   fontWeight: on ? FontWeight.w700 : FontWeight.w500,
-                  color: on ? cs.primary : cs.onSurfaceVariant,
+                  color: on ? cs.onSurface : cs.onSurfaceVariant,
                 ),
               ),
             ),
@@ -220,21 +197,8 @@ class _ColorizationTuningSheetState extends State<_ColorizationTuningSheet> {
     return Container(
       constraints: BoxConstraints(maxHeight: maxH),
       decoration: BoxDecoration(
-        color: cs.surface.withValues(alpha: 0.96),
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        border: Border(
-          top: BorderSide(
-            color: cs.outlineVariant.withValues(alpha: 0.42),
-            width: 0.7,
-          ),
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.18),
-            blurRadius: 20,
-            offset: const Offset(0, -4),
-          ),
-        ],
+        color: cs.surface.withValues(alpha: 0.97),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
       ),
       child: SafeArea(
         top: false,
@@ -243,71 +207,41 @@ class _ColorizationTuningSheetState extends State<_ColorizationTuningSheet> {
           children: [
             const SizedBox(height: 8),
             Container(
-              width: 36,
+              width: 34,
               height: 4,
               decoration: BoxDecoration(
-                color: cs.onSurfaceVariant.withValues(alpha: 0.3),
+                color: cs.onSurfaceVariant.withValues(alpha: 0.25),
                 borderRadius: BorderRadius.circular(2),
               ),
             ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 12, 6),
+              padding: const EdgeInsets.fromLTRB(18, 6, 12, 4),
               child: Row(
                 children: [
-                  Icon(Icons.palette_rounded, size: 20, color: cs.primary),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            const Text(
-                              'AI 上色调色',
-                              style: TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 7,
-                                vertical: 2,
-                              ),
-                              decoration: BoxDecoration(
-                                color: cs.primaryContainer,
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                              child: Text(
-                                _liveHint ?? '跟随当前漫画',
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  color: cs.onPrimaryContainer,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          _coverStatusText,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: cs.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
+                  const Text(
+                    'AI 上色',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
+                  if (_liveHint != null) ...[
+                    const SizedBox(width: 8),
+                    Text(
+                      '已应用',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: cs.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                  const Spacer(),
                   Switch(
                     value: _enabled,
                     onChanged: (v) async {
                       if (v && !_hasAnyModel) {
-                        context.showMessage(message: '请先在模型管理中下载上色模型');
+                        context.showMessage(message: '请先下载上色模型');
                         return;
                       }
                       setState(() => _enabled = v);
@@ -321,28 +255,28 @@ class _ColorizationTuningSheetState extends State<_ColorizationTuningSheet> {
               ),
             ),
             Container(
-              margin: const EdgeInsets.fromLTRB(16, 2, 16, 8),
+              margin: const EdgeInsets.fromLTRB(16, 0, 16, 10),
               padding: const EdgeInsets.all(3),
               decoration: BoxDecoration(
-                color: cs.surfaceContainerHighest.withValues(alpha: 0.7),
-                borderRadius: BorderRadius.circular(11),
+                color: cs.surfaceContainer,
+                borderRadius: BorderRadius.circular(10),
               ),
               child: Row(
                 children: [
-                  segTab(0, '画风与肤色'),
-                  segTab(1, '精细调色'),
-                  segTab(2, '画质与模型'),
+                  segTab(0, '画风'),
+                  segTab(1, '调色'),
+                  segTab(2, '模型'),
                 ],
               ),
             ),
             Flexible(
               child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                padding: const EdgeInsets.fromLTRB(16, 2, 16, 14),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     if (_activeTab == 0) ...[
-                      _sectionTitle('画风风格（自动适配封面或手动切换）'),
+                      _sectionTitle('画风'),
                       const SizedBox(height: 6),
                       Wrap(
                         spacing: 6,
@@ -360,19 +294,8 @@ class _ColorizationTuningSheetState extends State<_ColorizationTuningSheet> {
                           );
                         }).toList(),
                       ),
-                      if (_stylePreset == 'cover' &&
-                          (_coverPalette == null || !_coverPalette!.isValid)) ...[
-                        const SizedBox(height: 4),
-                        Text(
-                          '当前漫画无彩色封面，建议直接点选「清透水彩 / 粉彩柔光 / 冷峻电影」立刻看效果',
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: cs.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                      const SizedBox(height: 10),
-                      _sectionTitle('肤色三阶色卡（亮 / 灰 / 暗）'),
+                      const SizedBox(height: 12),
+                      _sectionTitle('肤色'),
                       const SizedBox(height: 6),
                       Wrap(
                         spacing: 6,
@@ -385,21 +308,15 @@ class _ColorizationTuningSheetState extends State<_ColorizationTuningSheet> {
                             label: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                for (final hex in sk.previewColors)
-                                  Container(
-                                    width: 8,
-                                    height: 8,
-                                    margin: const EdgeInsets.only(right: 2),
-                                    decoration: BoxDecoration(
-                                      color: Color(hex),
-                                      shape: BoxShape.circle,
-                                      border: Border.all(
-                                        color: Colors.black26,
-                                        width: 0.5,
-                                      ),
-                                    ),
+                                Container(
+                                  width: 9,
+                                  height: 9,
+                                  decoration: BoxDecoration(
+                                    color: Color(sk.previewColors[1]),
+                                    shape: BoxShape.circle,
                                   ),
-                                const SizedBox(width: 3),
+                                ),
+                                const SizedBox(width: 5),
                                 Text(sk.label, style: const TextStyle(fontSize: 12)),
                               ],
                             ),
@@ -411,9 +328,9 @@ class _ColorizationTuningSheetState extends State<_ColorizationTuningSheet> {
                         }).toList(),
                       ),
                       if (_stylePreset != 'original') ...[
-                        const SizedBox(height: 6),
+                        const SizedBox(height: 8),
                         _sliderRow(
-                          label: '画风强度',
+                          label: '强度',
                           value: _styleStrength,
                           min: 0.0,
                           max: 1.0,
@@ -435,7 +352,7 @@ class _ColorizationTuningSheetState extends State<_ColorizationTuningSheet> {
                             _applySetting('colorizationSaturation', v),
                       ),
                       _sliderRow(
-                        label: '暗部变浅',
+                        label: '亮度',
                         value: _toneLift,
                         min: -0.30,
                         max: 0.70,
@@ -445,19 +362,19 @@ class _ColorizationTuningSheetState extends State<_ColorizationTuningSheet> {
                             _applySetting('colorizationToneLift', v),
                       ),
                       _sliderRow(
-                        label: '色温冷暖',
+                        label: '色温',
                         value: _warmth,
                         min: -25.0,
                         max: 25.0,
                         display: _warmth >= 0
-                            ? '+${_warmth.round()} 暖'
-                            : '${_warmth.round()} 冷',
+                            ? '+${_warmth.round()}'
+                            : '${_warmth.round()}',
                         onChanged: (v) => setState(() => _warmth = v),
                         onChangeEnd: (v) =>
                             _applySetting('colorizationWarmth', v),
                       ),
                       _sliderRow(
-                        label: '墨线叠底',
+                        label: '墨线',
                         value: _inkMultiply,
                         min: 0.0,
                         max: 1.0,
@@ -467,15 +384,15 @@ class _ColorizationTuningSheetState extends State<_ColorizationTuningSheet> {
                             _applySetting('colorizationInkMultiply', v),
                       ),
                     ] else ...[
-                      _sectionTitle('推理清晰度与速度'),
+                      _sectionTitle('清晰度'),
                       const SizedBox(height: 6),
                       Wrap(
                         spacing: 6,
                         children: [
                           for (final item in const [
-                            (384, '极速 384 (~0.5s)'),
-                            (512, '均衡 512 (~0.8s)'),
-                            (640, '精细 640 (~1.2s)'),
+                            (384, '极速'),
+                            (512, '均衡'),
+                            (640, '精细'),
                           ])
                             ChoiceChip(
                               label: Text(item.$2, style: const TextStyle(fontSize: 12)),
@@ -488,15 +405,15 @@ class _ColorizationTuningSheetState extends State<_ColorizationTuningSheet> {
                             ),
                         ],
                       ),
-                      const SizedBox(height: 10),
-                      _sectionTitle('本书专用模型（2026 精选两款）'),
+                      const SizedBox(height: 12),
+                      _sectionTitle('模型'),
                       const SizedBox(height: 6),
                       Wrap(
                         spacing: 6,
                         runSpacing: 6,
                         children: [
                           ChoiceChip(
-                            label: const Text('跟随全局', style: TextStyle(fontSize: 12)),
+                            label: const Text('默认', style: TextStyle(fontSize: 12)),
                             selected: _variantOverride.isEmpty,
                             visualDensity: VisualDensity.compact,
                             onSelected: (_) {
@@ -507,7 +424,7 @@ class _ColorizationTuningSheetState extends State<_ColorizationTuningSheet> {
                           for (final v in ColorizationModelManager.modelVariants)
                             ChoiceChip(
                               label: Text(
-                                '${v.id == 'mlc-v6' ? 'MLC-v6 (主力)' : 'ColorUNet-61M (极速/密网点)'}'
+                                '${v.id == 'mlc-v6' ? 'MLC-v6' : 'ColorUNet'}'
                                 '${_downloadedIds.contains(v.id) ? '' : ' · 未下载'}',
                                 style: const TextStyle(fontSize: 12),
                               ),
@@ -525,27 +442,24 @@ class _ColorizationTuningSheetState extends State<_ColorizationTuningSheet> {
                             ),
                         ],
                       ),
-                      const SizedBox(height: 10),
+                      const SizedBox(height: 12),
                       Row(
                         children: [
-                          TextButton.icon(
+                          TextButton(
                             onPressed: _resetComicColorSettings,
-                            icon: const Icon(Icons.restart_alt_rounded, size: 16),
-                            label: const Text('重置本书', style: TextStyle(fontSize: 12)),
+                            child: const Text('重置', style: TextStyle(fontSize: 12.5)),
                           ),
-                          TextButton.icon(
+                          TextButton(
                             onPressed: _saveAsGlobalDefault,
-                            icon: const Icon(Icons.save_alt_rounded, size: 16),
-                            label: const Text('设为全局默认', style: TextStyle(fontSize: 12)),
+                            child: const Text('设为默认', style: TextStyle(fontSize: 12.5)),
                           ),
                           const Spacer(),
-                          TextButton.icon(
+                          TextButton(
                             onPressed: () {
                               Navigator.of(context).pop();
                               context.to(() => const ColorizationSettings());
                             },
-                            icon: const Icon(Icons.tune_rounded, size: 16),
-                            label: const Text('模型管理', style: TextStyle(fontSize: 12)),
+                            child: const Text('模型管理', style: TextStyle(fontSize: 12.5)),
                           ),
                         ],
                       ),

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -67,6 +68,23 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   var suggestions = <Pair<String, TranslationType>>[];
+
+  Timer? _suggestDebounce;
+
+  void _scheduleSuggestions() {
+    _suggestDebounce?.cancel();
+    if (controller.text.trim().isEmpty) {
+      if (suggestions.isNotEmpty) {
+        suggestions.clear();
+        update();
+      }
+      return;
+    }
+    // 120ms 输入防抖：避免打字/拼音组合过程中逐键同步扫描 10 张标签大词典导致掉帧卡顿
+    _suggestDebounce = Timer(const Duration(milliseconds: 120), () {
+      if (mounted) findSuggestions();
+    });
+  }
 
   bool canHandleUrl(String text) {
     if (!text.isURL) return false;
@@ -165,6 +183,7 @@ class _SearchPageState extends State<SearchPage> {
 
   @override
   void dispose() {
+    _suggestDebounce?.cancel();
     focusNode.dispose();
     appdata.settings.removeListener(updateSearchSourcesIfNeeded);
     super.dispose();
@@ -238,7 +257,7 @@ class _SearchPageState extends State<SearchPage> {
     yield SliverSearchBar(
       controller: controller,
       onChanged: (s) {
-        findSuggestions();
+        _scheduleSuggestions();
       },
       focusNode: focusNode,
     );
@@ -255,23 +274,55 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   Widget buildSearchTarget() {
+    final cs = Theme.of(context).colorScheme;
     var sources = searchSources.map((e) => ComicSource.find(e)!).toList();
     return SliverToBoxAdapter(
-      child: Container(
-        width: double.infinity,
-        padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.search),
-              title: Text("Search in".tl),
-              trailing: IconButton(
-                icon: const Icon(Icons.settings),
-                onPressed: manageSearchSources,
-              ),
+            Row(
+              children: [
+                Text(
+                  "Search in".tl,
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w700,
+                    color: cs.onSurface,
+                  ),
+                ),
+                const Spacer(),
+                Text(
+                  '聚合',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: cs.onSurfaceVariant,
+                  ),
+                ),
+                Transform.scale(
+                  scale: 0.78,
+                  child: Switch(
+                    value: aggregatedSearch,
+                    onChanged: (value) {
+                      setState(() {
+                        aggregatedSearch = value;
+                      });
+                    },
+                  ),
+                ),
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  icon: Icon(
+                    Icons.tune_rounded,
+                    size: 18,
+                    color: cs.onSurfaceVariant,
+                  ),
+                  onPressed: manageSearchSources,
+                ),
+              ],
             ),
+            const SizedBox(height: 6),
             Wrap(
               spacing: 8,
               runSpacing: 8,
@@ -288,18 +339,6 @@ class _SearchPageState extends State<SearchPage> {
                   },
                 );
               }).toList(),
-            ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text("Aggregated Search".tl),
-              leading: Checkbox(
-                value: aggregatedSearch,
-                onChanged: (value) {
-                  setState(() {
-                    aggregatedSearch = value ?? false;
-                  });
-                },
-              ),
             ),
           ],
         ),
@@ -590,61 +629,86 @@ class _SearchHistory extends StatefulWidget {
 class _SearchHistoryState extends State<_SearchHistory> {
   @override
   Widget build(BuildContext context) {
-    return SliverList(
-      delegate: SliverChildBuilderDelegate(
-        (context, index) {
-          if (index == 0) {
-            return const SizedBox(
-              height: 16,
-            );
-          }
-          if (index == 1) {
-            return ListTile(
-              leading: const Icon(Icons.history),
-              contentPadding: EdgeInsets.zero,
-              title: Text("Search History".tl),
-              trailing: Flyout(
-                flyoutBuilder: (context) {
-                  return FlyoutContent(
-                    title: "Clear Search History".tl,
-                    actions: [
-                      FilledButton(
-                        child: Text("Clear".tl),
-                        onPressed: () {
-                          appdata.clearSearchHistory();
-                          context.pop();
-                          setState(() {});
-                        },
-                      )
-                    ],
-                  );
-                },
-                child: Builder(
-                  builder: (context) {
-                    return Tooltip(
-                      message: "Clear".tl,
-                      child: IconButton(
-                        icon: const Icon(Icons.clear_all),
-                        onPressed: () {
+    final cs = Theme.of(context).colorScheme;
+    final items = appdata.searchHistory;
+    if (items.isEmpty) {
+      return const SliverToBoxAdapter(child: SizedBox.shrink());
+    }
+    return SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 18, 16, 24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Text(
+                  "Search History".tl,
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w700,
+                    color: cs.onSurface,
+                  ),
+                ),
+                const Spacer(),
+                Flyout(
+                  flyoutBuilder: (context) {
+                    return FlyoutContent(
+                      title: "Clear Search History".tl,
+                      actions: [
+                        FilledButton(
+                          child: Text("Clear".tl),
+                          onPressed: () {
+                            appdata.clearSearchHistory();
+                            context.pop();
+                            setState(() {});
+                          },
+                        ),
+                      ],
+                    );
+                  },
+                  child: Builder(
+                    builder: (context) {
+                      return InkWell(
+                        borderRadius: BorderRadius.circular(8),
+                        onTap: () {
                           context
                               .findAncestorStateOfType<FlyoutState>()!
                               .show();
                         },
-                      ),
-                    );
-                  },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 4,
+                          ),
+                          child: Text(
+                            '清空',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: cs.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
                 ),
-              ),
-            );
-          }
-          return buildItem(index - 2);
-        },
-        childCount: 2 + appdata.searchHistory.length,
+              ],
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: List.generate(items.length, buildItem),
+            ),
+          ],
+        ),
       ),
-    ).sliverPaddingHorizontal(16);
+    );
   }
 
   Widget buildItem(int index) {
+    final cs = Theme.of(context).colorScheme;
     void showMenu(Offset offset) {
       showMenuX(
         context,
@@ -672,35 +736,44 @@ class _SearchHistoryState extends State<_SearchHistory> {
     }
 
     return Builder(builder: (context) {
-      return InkWell(
-        onTap: () {
-          widget.search(appdata.searchHistory[index]);
-        },
-        onLongPress: () {
-          var renderBox = context.findRenderObject() as RenderBox;
-          var offset = renderBox.localToGlobal(Offset.zero);
-          showMenu(Offset(
-            offset.dx + renderBox.size.width / 2 - 121,
-            offset.dy + renderBox.size.height - 8,
-          ));
-        },
-        onSecondaryTapUp: (details) {
-          showMenu(details.globalPosition);
-        },
-        child: Container(
-          decoration: BoxDecoration(
-            // color: context.colorScheme.surfaceContainer,
-            border: Border(
-              left: BorderSide(
-                color: context.colorScheme.outlineVariant,
-                width: 2,
+      return Material(
+        color: cs.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(999),
+          side: BorderSide(
+            color: cs.outlineVariant.withValues(alpha: 0.42),
+            width: 0.6,
+          ),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () {
+            widget.search(appdata.searchHistory[index]);
+          },
+          onLongPress: () {
+            var renderBox = context.findRenderObject() as RenderBox;
+            var offset = renderBox.localToGlobal(Offset.zero);
+            showMenu(Offset(
+              offset.dx + renderBox.size.width / 2 - 121,
+              offset.dy + renderBox.size.height - 8,
+            ));
+          },
+          onSecondaryTapUp: (details) {
+            showMenu(details.globalPosition);
+          },
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6.5),
+            child: Text(
+              appdata.searchHistory[index],
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w500,
+                color: cs.onSurface,
               ),
             ),
           ),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          child: Text(appdata.searchHistory[index], style: ts.s14),
         ),
-      ).paddingBottom(8).paddingHorizontal(4);
+      );
     });
   }
 }

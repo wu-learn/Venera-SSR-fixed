@@ -49,6 +49,33 @@ class ReaderImageProvider
 
   @override
   Future<Uint8List> load(chunkEvents, checkStop) async {
+    final settingSk = _settingSourceKey;
+    final enableColorization = appdata.settings.getReaderSetting(
+          cid, settingSk, 'enableColorization') ==
+        true;
+    final enableAnime4K = appdata.settings.getReaderSetting(
+          cid, settingSk, 'enableAnime4K') ==
+        true;
+    final enableCustomJs =
+        appdata.settings['enableCustomImageProcessing'] == true;
+
+    // 极速快路径：翻回已看页或滑到已后台预上色完成的下一页时，直接命中磁盘上色缓存（~3ms 秒显），
+    // 无需先走原图读盘/网络流，大幅减少滑动丢帧与内存拷贝。
+    if (enableColorization && !enableAnime4K && !enableCustomJs) {
+      checkStop();
+      final fastParams = ColorizationParams.forComic(cid, settingSk);
+      final cachedPal =
+          ColorizationService.instance.getCachedPalette(cid, settingSk);
+      final fastHit = await ColorizationService.instance.getDiskCachedColorized(
+        cacheKey: baseCacheKey,
+        params: fastParams,
+        palette: cachedPal,
+      );
+      if (fastHit != null && fastHit.isNotEmpty) {
+        return fastHit;
+      }
+    }
+
     Uint8List? imageBytes;
     if (imageKey.startsWith('file://')) {
       // Strip the "file://" prefix to get the actual file path.
@@ -143,13 +170,9 @@ class ReaderImageProvider
     // 确保无论阅读器用什么 widget 渲染都会生效。
     // v1（纯 Dart CPU 算法）与 v4（ONNX Runtime + NNAPI GPU，AI 模型）并存，
     // 由 anime4KVersion 选择引擎；v4 仅 Android 生效，否则自动回退 v1。
-    final settingSk = _settingSourceKey;
     final anime4KVersion = appdata.settings.getReaderSetting(
           cid, settingSk, 'anime4KVersion') ??
         'v1';
-    final enableAnime4K = appdata.settings.getReaderSetting(
-          cid, settingSk, 'enableAnime4K') ==
-        true;
     if (enableAnime4K) {
       if (anime4KVersion == 'v4' &&
           App.isAndroid &&
@@ -197,9 +220,6 @@ class ReaderImageProvider
     }
 
     // ===== AI 上色处理（唯一入口，避免与 ComicImage 重复触发二次上色） =====
-    final enableColorization = appdata.settings.getReaderSetting(
-          cid, settingSk, 'enableColorization') ==
-        true;
     if (enableColorization) {
       // 如果用户已快速滑走该页，在进入 AI 推理队列前立刻中止，杜绝堆积卡死
       checkStop();

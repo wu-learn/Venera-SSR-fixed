@@ -405,34 +405,37 @@ class ComicTile extends StatelessWidget {
           );
         }
 
-        return InkWell(
-          borderRadius: BorderRadius.circular(13),
-          onTap: _onTap,
-          onLongPress: enableLongPressed ? () => _onLongPressed(context) : null,
-          onSecondaryTapDown: (detail) => onSecondaryTap(detail, context),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(child: image),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(2, 6, 2, 0),
-                child: SizedBox(
-                  height: 34,
-                  child: Text(
-                    comic.title.replaceAll('\n', ''),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                      height: 1.25,
-                      color: cs.onSurface,
+        return _TactilePressScale(
+          child: InkWell(
+            borderRadius: BorderRadius.circular(13),
+            onTap: _onTap,
+            onLongPress:
+                enableLongPressed ? () => _onLongPressed(context) : null,
+            onSecondaryTapDown: (detail) => onSecondaryTap(detail, context),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(child: image),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(2, 6, 2, 0),
+                  child: SizedBox(
+                    height: 34,
+                    child: Text(
+                      comic.title.replaceAll('\n', ''),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        height: 1.25,
+                        color: cs.onSurface,
+                      ),
                     ),
                   ),
                 ),
-              ),
-            ],
-          ).paddingHorizontal(6).paddingVertical(6),
+              ],
+            ).paddingHorizontal(6).paddingVertical(6),
+          ),
         );
       },
     );
@@ -1836,6 +1839,42 @@ class SimpleComicTile extends StatelessWidget {
       );
     }
 
-    return child;
+    return _TactilePressScale(child: child);
+  }
+}
+
+/// 轻量化物理按压缩放反馈（130ms easeOutCubic，仅监听 Pointer 事件，绝不抢占滚动/长按手势）
+class _TactilePressScale extends StatefulWidget {
+  const _TactilePressScale({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_TactilePressScale> createState() => _TactilePressScaleState();
+}
+
+class _TactilePressScaleState extends State<_TactilePressScale> {
+  bool _pressed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (_) {
+        if (!_pressed) setState(() => _pressed = true);
+      },
+      onPointerUp: (_) {
+        if (_pressed) setState(() => _pressed = false);
+      },
+      onPointerCancel: (_) {
+        if (_pressed) setState(() => _pressed = false);
+      },
+      child: AnimatedScale(
+        scale: _pressed ? 0.97 : 1.0,
+        duration: const Duration(milliseconds: 130),
+        curve: Curves.easeOutCubic,
+        child: widget.child,
+      ),
+    );
   }
 }

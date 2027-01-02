@@ -12,9 +12,12 @@ class _ReaderScaffold extends StatefulWidget {
 class _ReaderScaffoldState extends State<_ReaderScaffold> {
   bool _isOpen = false;
 
-  static const kTopBarHeight = 56.0;
+  /// 进度条拖动过程中的预览页码：拖动时只流畅刷新胶囊数字，松手才真正跳转，杜绝快拖触发雪崩加载
+  int? _draggingPage;
 
-  static const kBottomBarHeight = 128.0;
+  static const kTopBarHeight = 52.0;
+
+  static const kBottomBarHeight = 112.0;
 
   bool get isOpen => _isOpen;
 
@@ -130,9 +133,12 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
     return Stack(
       children: [
         Positioned.fill(child: widget.child),
-        if (appdata.settings['showPageNumberInReader'] == true && !isOnChapterCommentsPage)
+        // 呼出控制栏时自动隐藏角落页码与电量，彻底杜绝页码上下重影
+        if (!_isOpen &&
+            appdata.settings['showPageNumberInReader'] == true &&
+            !isOnChapterCommentsPage)
           buildPageInfoText(),
-        if (!isOnChapterCommentsPage)
+        if (!_isOpen && !isOnChapterCommentsPage)
           buildStatusInfo(),
         AnimatedPositioned(
           duration: const Duration(milliseconds: 180),
@@ -141,20 +147,19 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
           child: buildEpChangeButton(),
         ),
         AnimatedPositioned(
-          duration: const Duration(milliseconds: 200),
+          duration: Duration(milliseconds: _isOpen ? 220 : 160),
           curve: Curves.easeOutCubic,
-          top: _isOpen ? 0 : -(kTopBarHeight + context.padding.top),
+          top: _isOpen ? 0 : -(kTopBarHeight + context.padding.top + 12),
           left: 0,
           right: 0,
-          height: kTopBarHeight + context.padding.top,
           child: buildTop(),
         ),
         AnimatedPositioned(
-          duration: const Duration(milliseconds: 200),
+          duration: Duration(milliseconds: _isOpen ? 220 : 160),
           curve: Curves.easeOutCubic,
           bottom: _isOpen
               ? 0
-              : -(kBottomBarHeight + MediaQuery.of(context).padding.bottom),
+              : -(kBottomBarHeight + MediaQuery.of(context).padding.bottom + 12),
           left: 0,
           right: 0,
           child: buildBottom(),
@@ -164,78 +169,89 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
   }
 
   Widget buildTop() {
-    final epName =
-      context.reader.widget.chapters?.titles.elementAtOrNull(
-        context.reader.chapter - 1,
-      );
+    final cs = context.colorScheme;
+    final epName = context.reader.widget.chapters?.titles.elementAtOrNull(
+      context.reader.chapter - 1,
+    );
 
     return BlurEffect(
-      blur: 18,
+      blur: 20,
       child: Container(
-        padding: EdgeInsets.only(top: context.padding.top),
+        padding: EdgeInsets.only(
+          top: context.padding.top,
+          left: context.padding.left + 4,
+          right: context.padding.right + 6,
+        ),
+        height: kTopBarHeight + context.padding.top,
         decoration: BoxDecoration(
-          color: context.colorScheme.surface.toOpacity(0.90),
+          color: cs.surface.withValues(alpha: 0.92),
           border: Border(
             bottom: BorderSide(
-              color: context.colorScheme.outlineVariant.withValues(alpha: 0.42),
-              width: 0.6,
+              color: cs.outlineVariant.withValues(alpha: 0.28),
+              width: 0.5,
             ),
           ),
         ),
-        child: Padding(
-          padding: EdgeInsets.only(
-            left: context.padding.left,
-            right: context.padding.right,
-          ),
-          child: Row(
-            children: [
-              const SizedBox(width: 8),
-              const BackButton(),
-              const SizedBox(width: 8),
-              Expanded(
-                child: epName == null ? Text(
-                  context.reader.widget.name,
-                  style: ts.s18,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ) : Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Text(
+        child: Row(
+          children: [
+            const BackButton(),
+            const SizedBox(width: 2),
+            Expanded(
+              child: epName == null
+                  ? Text(
                       context.reader.widget.name,
-                      style: ts.s16,
+                      style: const TextStyle(
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w700,
+                      ),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
+                    )
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Text(
+                          context.reader.widget.name,
+                          style: const TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                            height: 1.2,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        Text(
+                          epName,
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: cs.onSurfaceVariant,
+                            height: 1.2,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
                     ),
-                    Text(
-                      epName,
-                      style: ts.s12,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              if (shouldShowChapterComments())
-                Tooltip(
-                  message: "Chapter Comments".tl,
-                  child: IconButton(
-                    icon: const Icon(Icons.comment),
-                    onPressed: openChapterComments,
-                  ),
-                ),
+            ),
+            if (shouldShowChapterComments())
               Tooltip(
-                message: "Settings".tl,
+                message: "Chapter Comments".tl,
                 child: IconButton(
-                  icon: const Icon(Icons.settings),
-                  onPressed: openSetting,
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.comment_outlined, size: 20),
+                  onPressed: openChapterComments,
                 ),
               ),
-              const SizedBox(width: 8),
-            ],
-          ),
+            Tooltip(
+              message: "Settings".tl,
+              child: IconButton(
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.settings_outlined, size: 20),
+                onPressed: openSetting,
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -388,7 +404,8 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
 
   Widget buildBottom() {
     final cs = context.colorScheme;
-    final displayPage = context.reader.page.clamp(1, context.reader.maxPage);
+    final displayPage = (_draggingPage ?? context.reader.page)
+        .clamp(1, context.reader.maxPage);
     final pageText = context.reader.widget.chapters != null
         ? "E${context.reader.chapter} · $displayPage/${context.reader.maxPage}"
         : "$displayPage/${context.reader.maxPage}";
@@ -436,6 +453,27 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
                     borderRadius: BorderRadius.circular(2),
                   ),
                 ),
+                if (App.isAndroid)
+                  ListTile(
+                    leading: Icon(
+                      rotation == null
+                          ? Icons.screen_rotation_rounded
+                          : (rotation == false
+                              ? Icons.screen_lock_portrait_rounded
+                              : Icons.screen_lock_landscape_rounded),
+                    ),
+                    title: const Text('屏幕方向'),
+                    trailing: Text(
+                      rotation == null
+                          ? '自动'
+                          : (rotation == false ? '锁定竖屏' : '锁定横屏'),
+                      style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+                    ),
+                    onTap: () {
+                      Navigator.pop(sheetCtx);
+                      toggleRotation();
+                    },
+                  ),
                 ListTile(
                   leading: Icon(context.reader.autoPageTurningTimer != null
                       ? Icons.timer_rounded
@@ -543,33 +581,30 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
       );
     }
 
-    // 借鉴 Kotatsu / Panels / B漫 的悬浮双层毛玻璃底栏：
-    //  上层：圆角胶囊进度条 + 清晰页码；
-    //  下层：5 格带中文标签快捷按钮（目录 / AI调色 / 收藏 / 方向 / 更多），不再盲猜纯图标。
-    return Padding(
-      padding: EdgeInsets.fromLTRB(
-        12 + context.padding.left,
-        0,
-        12 + context.padding.right,
-        10 + context.padding.bottom,
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          BlurEffect(
-            blur: 20,
-            borderRadius: BorderRadius.circular(20),
-            child: Container(
-              height: 46,
-              padding: const EdgeInsets.symmetric(horizontal: 6),
-              decoration: BoxDecoration(
-                color: cs.surface.withValues(alpha: 0.90),
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(
-                  color: cs.outlineVariant.withValues(alpha: 0.42),
-                  width: 0.6,
-                ),
-              ),
+    // 整合为单一完整底栏：进度条与 4 个核心操作同处一块毛玻璃面板，绝不层层叠盒
+    return BlurEffect(
+      blur: 22,
+      child: Container(
+        padding: EdgeInsets.fromLTRB(
+          10 + context.padding.left,
+          6,
+          10 + context.padding.right,
+          8 + context.padding.bottom,
+        ),
+        decoration: BoxDecoration(
+          color: cs.surface.withValues(alpha: 0.94),
+          border: Border(
+            top: BorderSide(
+              color: cs.outlineVariant.withValues(alpha: 0.28),
+              width: 0.5,
+            ),
+          ),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              height: 40,
               child: Row(
                 children: [
                   IconButton(
@@ -581,7 +616,7 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
                         : context.reader.chapter < context.reader.maxChapter
                             ? context.reader.toNextChapter()
                             : context.reader.toPage(context.reader.maxPage),
-                    icon: const Icon(Icons.skip_previous_rounded, size: 20),
+                    icon: const Icon(Icons.chevron_left_rounded, size: 22),
                   ),
                   Expanded(child: buildSlider()),
                   IconButton(
@@ -593,95 +628,58 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
                         : context.reader.chapter > 1
                             ? context.reader.toPrevChapter()
                             : context.reader.toPage(1),
-                    icon: const Icon(Icons.skip_next_rounded, size: 20),
+                    icon: const Icon(Icons.chevron_right_rounded, size: 22),
                   ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 3,
-                    ),
-                    margin: const EdgeInsets.only(right: 6),
-                    decoration: BoxDecoration(
-                      color: cs.primaryContainer.withValues(alpha: 0.8),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
                     child: Text(
                       pageText,
                       style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        color: cs.onPrimaryContainer,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: cs.onSurfaceVariant,
                       ),
                     ),
                   ),
                 ],
               ),
             ),
-          ),
-          const SizedBox(height: 8),
-          BlurEffect(
-            blur: 20,
-            borderRadius: BorderRadius.circular(20),
-            child: Container(
-              height: 58,
-              padding: const EdgeInsets.symmetric(horizontal: 6),
-              decoration: BoxDecoration(
-                color: cs.surface.withValues(alpha: 0.92),
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(
-                  color: cs.outlineVariant.withValues(alpha: 0.42),
-                  width: 0.6,
+            const SizedBox(height: 2),
+            Row(
+              children: [
+                if (context.reader.widget.chapters != null)
+                  dockAction(
+                    icon: Icons.format_list_bulleted_rounded,
+                    label: '目录',
+                    onTap: openChapterDrawer,
+                  ),
+                if (App.isAndroid)
+                  dockAction(
+                    icon: colorizeOn
+                        ? Icons.palette_rounded
+                        : Icons.palette_outlined,
+                    label: '上色',
+                    active: colorizeOn,
+                    showDot: colorizeOn,
+                    onTap: openColorizationPanel,
+                  ),
+                dockAction(
+                  icon: isLiked()
+                      ? Icons.favorite_rounded
+                      : Icons.favorite_border_rounded,
+                  label: '收藏',
+                  active: isLiked(),
+                  onTap: addImageFavorite,
                 ),
-              ),
-              child: Row(
-                children: [
-                  if (context.reader.widget.chapters != null)
-                    dockAction(
-                      icon: Icons.format_list_bulleted_rounded,
-                      label: '目录',
-                      onTap: openChapterDrawer,
-                    ),
-                  if (App.isAndroid)
-                    dockAction(
-                      icon: colorizeOn
-                          ? Icons.palette_rounded
-                          : Icons.palette_outlined,
-                      label: 'AI调色',
-                      active: colorizeOn,
-                      showDot: colorizeOn,
-                      onTap: openColorizationPanel,
-                    ),
-                  dockAction(
-                    icon: isLiked()
-                        ? Icons.favorite_rounded
-                        : Icons.favorite_border_rounded,
-                    label: '收藏',
-                    active: isLiked(),
-                    onTap: addImageFavorite,
-                  ),
-                  if (App.isAndroid)
-                    dockAction(
-                      icon: rotation == null
-                          ? Icons.screen_rotation_rounded
-                          : (rotation == false
-                              ? Icons.screen_lock_portrait_rounded
-                              : Icons.screen_lock_landscape_rounded),
-                      label: rotation == null
-                          ? '旋转'
-                          : (rotation == false ? '竖屏' : '横屏'),
-                      active: rotation != null,
-                      onTap: toggleRotation,
-                    ),
-                  dockAction(
-                    icon: Icons.more_horiz_rounded,
-                    label: '更多',
-                    onTap: showMoreSheet,
-                  ),
-                ],
-              ),
+                dockAction(
+                  icon: Icons.more_horiz_rounded,
+                  label: '更多',
+                  onTap: showMoreSheet,
+                ),
+              ],
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -689,8 +687,9 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
   var sliderFocus = FocusNode();
 
   Widget buildSlider() {
-    // Clamp page to maxPage (excluding chapter comments page)
-    final displayPage = context.reader.page.clamp(1, context.reader.maxPage);
+    // 拖动过程中仅实时更新预览页码，松手后才真正跳转，避免拖过 50 页触发沿途全量下载与 AI 上色风暴
+    final displayPage = (_draggingPage ?? context.reader.page)
+        .clamp(1, context.reader.maxPage);
     return CustomSlider(
       focusNode: sliderFocus,
       value: displayPage.toDouble(),
@@ -699,9 +698,19 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
           .clamp(displayPage, 1 << 16)
           .toDouble(),
       reversed: isReversed,
-      divisions: (context.reader.maxPage - 1).clamp(2, 1 << 16),
+      divisions: (context.reader.maxPage - 1).clamp(1, 1 << 16),
       onChanged: (i) {
-        context.reader.toPage(i.toInt());
+        final target = i.round().clamp(1, context.reader.maxPage);
+        if (_draggingPage != target) {
+          setState(() => _draggingPage = target);
+        }
+      },
+      onChangeEnd: (i) {
+        final target = i.round().clamp(1, context.reader.maxPage);
+        setState(() => _draggingPage = null);
+        if (target != context.reader.page) {
+          context.reader.toPage(target);
+        }
       },
     );
   }
@@ -717,26 +726,24 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
     }
     var pageText = "${context.reader.page}/${context.reader.maxPage}";
     var text = context.reader.widget.chapters != null
-        ? "$epName : $pageText"
+        ? "$epName · $pageText"
         : pageText;
 
     return Positioned(
-      bottom: 13,
-      left: 25,
-      child: Stack(
-        children: [
-          Text(
-            text,
-            style: TextStyle(
-              fontSize: 14,
-              foreground: Paint()
-                ..style = PaintingStyle.stroke
-                ..strokeWidth = 1.4
-                ..color = context.colorScheme.onInverseSurface,
-            ),
+      bottom: 8 + context.padding.bottom * 0.4,
+      left: 14,
+      child: IgnorePointer(
+        child: Text(
+          text,
+          style: TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.w500,
+            color: Colors.white.withValues(alpha: 0.85),
+            shadows: const [
+              Shadow(color: Colors.black87, blurRadius: 4),
+            ],
           ),
-          Text(text),
-        ],
+        ),
       ),
     );
   }
@@ -744,14 +751,17 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
   Widget buildStatusInfo() {
     if (appdata.settings['enableClockAndBatteryInfoInReader']) {
       return Positioned(
-        bottom: 13,
-        right: 25,
-        child: Row(
-          children: [
-            _ClockWidget(),
-            const SizedBox(width: 10),
-            _BatteryWidget(),
-          ],
+        bottom: 8 + context.padding.bottom * 0.4,
+        right: 14,
+        child: IgnorePointer(
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _ClockWidget(),
+              const SizedBox(width: 8),
+              _BatteryWidget(),
+            ],
+          ),
         ),
       );
     } else {
@@ -1081,13 +1091,15 @@ class _BatteryWidgetState extends State<_BatteryWidget> {
     try {
       _batteryLevel = await _battery.batteryLevel;
       state = await _battery.batteryState;
+      if (!mounted) return;
       if (_batteryLevel > 0 && state != BatteryState.unknown) {
         setState(() {
           _hasBattery = true;
         });
-        _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
+        // 30 秒低频刷新电量（替代原 1 秒高频 Binder IPC 轮询，显著降低主线程与耗电负担）
+        _timer = Timer.periodic(const Duration(seconds: 30), (timer) {
           _battery.batteryLevel.then((level) {
-            if (_batteryLevel != level) {
+            if (mounted && _batteryLevel != level) {
               setState(() {
                 _batteryLevel = level;
               });
@@ -1116,7 +1128,7 @@ class _BatteryWidgetState extends State<_BatteryWidget> {
 
   Widget _batteryInfo(int batteryLevel) {
     IconData batteryIcon;
-    Color batteryColor = context.colorScheme.onSurface;
+    Color batteryColor = Colors.white.withValues(alpha: 0.92);
 
     if (state == BatteryState.charging) {
       batteryIcon = Icons.battery_charging_full;
@@ -1138,42 +1150,27 @@ class _BatteryWidgetState extends State<_BatteryWidget> {
       batteryIcon = Icons.battery_0_bar_sharp;
     } else {
       batteryIcon = Icons.battery_alert_sharp;
-      batteryColor = Colors.red;
+      batteryColor = const Color(0xFFF87171);
     }
 
     return Row(
+      mainAxisSize: MainAxisSize.min,
       children: [
         Icon(
           batteryIcon,
-          size: 16,
+          size: 13,
           color: batteryColor,
-          // Stroke
-          shadows: List.generate(9, (index) {
-            if (index == 4) {
-              return null;
-            }
-            double offsetX = (index % 3 - 1) * 0.8;
-            double offsetY = ((index / 3).floor() - 1) * 0.8;
-            return Shadow(
-              color: context.colorScheme.onInverseSurface,
-              offset: Offset(offsetX, offsetY),
-            );
-          }).whereType<Shadow>().toList(),
+          shadows: const [Shadow(color: Colors.black87, blurRadius: 4)],
         ),
-        Stack(
-          children: [
-            Text(
-              '$batteryLevel%',
-              style: TextStyle(
-                fontSize: 14,
-                foreground: Paint()
-                  ..style = PaintingStyle.stroke
-                  ..strokeWidth = 1.4
-                  ..color = context.colorScheme.onInverseSurface,
-              ),
-            ),
-            Text('$batteryLevel%'),
-          ],
+        const SizedBox(width: 2),
+        Text(
+          '$batteryLevel%',
+          style: TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.w500,
+            color: batteryColor,
+            shadows: const [Shadow(color: Colors.black87, blurRadius: 4)],
+          ),
         ),
       ],
     );
@@ -1193,9 +1190,9 @@ class _ClockWidgetState extends State<_ClockWidget> {
   void initState() {
     super.initState();
     _currentTime = _getCurrentTime();
-    _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
+    _timer = Timer.periodic(const Duration(seconds: 15), (timer) {
       final time = _getCurrentTime();
-      if (_currentTime != time) {
+      if (mounted && _currentTime != time) {
         setState(() {
           _currentTime = time;
         });
@@ -1216,20 +1213,14 @@ class _ClockWidgetState extends State<_ClockWidget> {
 
   @override
   Widget build(BuildContext context) {
-    return Stack(
-      children: [
-        Text(
-          _currentTime,
-          style: TextStyle(
-            fontSize: 14,
-            foreground: Paint()
-              ..style = PaintingStyle.stroke
-              ..strokeWidth = 1.4
-              ..color = context.colorScheme.onInverseSurface,
-          ),
-        ),
-        Text(_currentTime),
-      ],
+    return Text(
+      _currentTime,
+      style: TextStyle(
+        fontSize: 11,
+        fontWeight: FontWeight.w500,
+        color: Colors.white.withValues(alpha: 0.85),
+        shadows: const [Shadow(color: Colors.black87, blurRadius: 4)],
+      ),
     );
   }
 }

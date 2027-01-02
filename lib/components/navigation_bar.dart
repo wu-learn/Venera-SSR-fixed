@@ -90,13 +90,13 @@ class NaviPaneState extends State<NaviPane>
     _naviItemTapListeners.remove(listener);
   }
 
-  static const _kBottomBarHeight = 64.0;
+  static const _kBottomBarHeight = 58.0;
 
   static const _kFoldedSideBarWidth = 72.0;
 
   static const _kSideBarWidth = 228.0;
 
-  static const _kTopBarHeight = 54.0;
+  static const _kTopBarHeight = 52.0;
 
   double get bottomBarHeight =>
       _kBottomBarHeight + MediaQuery.of(context).padding.bottom;
@@ -254,7 +254,7 @@ class NaviPaneState extends State<NaviPane>
     return Material(
       color: cs.surface,
       child: Container(
-        padding: const EdgeInsets.only(left: 18, right: 12),
+        padding: const EdgeInsets.only(left: 18, right: 8),
         height: _kTopBarHeight,
         width: double.infinity,
         child: Row(
@@ -262,42 +262,30 @@ class NaviPaneState extends State<NaviPane>
             Text(
               widget.paneItems[currentPage].label,
               style: TextStyle(
-                fontSize: 21,
-                fontWeight: FontWeight.w700,
-                letterSpacing: -0.2,
+                fontSize: 22,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.4,
                 color: cs.onSurface,
               ),
             ),
             const Spacer(),
             for (var action in widget.paneActions)
-              Padding(
-                padding: const EdgeInsets.only(left: 6),
-                child: Tooltip(
+              // 首页下方已有搜索栏，隐藏顶栏重复的搜索图标
+              if (!(currentPage == 0 &&
+                  (action.icon == Icons.search ||
+                      action.icon == Icons.search_rounded)))
+                Tooltip(
                   message: action.label,
-                  child: Material(
-                    color: cs.surfaceContainerLow,
-                    shape: CircleBorder(
-                      side: BorderSide(
-                        color: cs.outlineVariant.withValues(alpha: 0.42),
-                        width: 0.6,
-                      ),
-                    ),
-                    child: InkWell(
-                      customBorder: const CircleBorder(),
-                      onTap: action.onTap,
-                      child: SizedBox(
-                        width: 38,
-                        height: 38,
-                        child: Icon(
-                          action.icon,
-                          size: 20,
-                          color: cs.onSurfaceVariant,
-                        ),
-                      ),
+                  child: IconButton(
+                    visualDensity: VisualDensity.compact,
+                    onPressed: action.onTap,
+                    icon: Icon(
+                      action.icon,
+                      size: 22,
+                      color: cs.onSurfaceVariant,
                     ),
                   ),
                 ),
-              ),
           ],
         ),
       ),
@@ -565,52 +553,28 @@ class _SingleBottomNaviWidgetState extends State<_SingleBottomNaviWidget>
     final value = Curves.easeOutCubic.transform(controller.value);
     final colorScheme = Theme.of(context).colorScheme;
     final activeColor = Color.lerp(
-      colorScheme.onSurfaceVariant,
-      colorScheme.primary,
+      colorScheme.onSurfaceVariant.withValues(alpha: 0.72),
+      colorScheme.onSurface,
       value,
     )!;
     final icon = Icon(
       widget.enabled ? widget.entry.activeIcon : widget.entry.icon,
       size: 22,
-      color: activeColor,
+      color: widget.enabled ? colorScheme.primary : activeColor,
     );
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        Container(
-          width: 58,
-          height: 30,
-          decoration: BoxDecoration(
-            borderRadius: const BorderRadius.all(Radius.circular(16)),
-            color: isHovering
-                ? colorScheme.surfaceContainerHigh
-                : Colors.transparent,
-          ),
-          child: Center(
-            child: Container(
-              width: 30 + value * 28,
-              height: 30,
-              decoration: BoxDecoration(
-                borderRadius: const BorderRadius.all(Radius.circular(16)),
-                color: value > 0.01
-                    ? colorScheme.primaryContainer.withValues(
-                        alpha: (value * 0.85).clamp(0.0, 1.0),
-                      )
-                    : Colors.transparent,
-              ),
-              child: Center(child: icon),
-            ),
-          ),
-        ),
+        icon,
         const SizedBox(height: 3),
         Text(
           widget.entry.label,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: TextStyle(
-            fontSize: 11,
+            fontSize: 10.5,
             fontWeight: widget.enabled ? FontWeight.w700 : FontWeight.w500,
-            color: activeColor,
+            color: widget.enabled ? colorScheme.primary : activeColor,
             height: 1.1,
           ),
         ),

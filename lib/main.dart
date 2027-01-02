@@ -169,28 +169,26 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       brightness: brightness,
       tones: FlexTones.soft(brightness),
     );
-    // 借鉴 Kotatsu / Panels / B漫 的明暗层次：
-    //  - 浅色模式：柔灰画布 (#F3F5F9) + 纯白卡片 (#FFFFFF)，让卡片与漫画封面真正“浮”出来；
-    //  - 深色模式：OLED 曜石黑画布 (#0C0E13) + 墨灰卡片 (#151821)，深夜看漫画不刺眼且省电。
+    // 画廊级克制中性色阶：让漫画封面本身成为视觉主角
     final colorScheme = brightness == Brightness.dark
         ? baseScheme.copyWith(
-            surface: const Color(0xFF0C0E13),
-            surfaceContainerLowest: const Color(0xFF090B0F),
-            surfaceContainerLow: const Color(0xFF151821),
-            surfaceContainer: const Color(0xFF1B1F2A),
-            surfaceContainerHigh: const Color(0xFF222736),
-            surfaceContainerHighest: const Color(0xFF2A3042),
+            surface: const Color(0xFF0B0B0D),
+            surfaceContainerLowest: const Color(0xFF08080A),
+            surfaceContainerLow: const Color(0xFF141417),
+            surfaceContainer: const Color(0xFF1C1C21),
+            surfaceContainerHigh: const Color(0xFF232329),
+            surfaceContainerHighest: const Color(0xFF2C2C34),
           )
         : baseScheme.copyWith(
-            surface: const Color(0xFFF3F5F9),
+            surface: const Color(0xFFF7F7F5),
             surfaceContainerLowest: const Color(0xFFFFFFFF),
             surfaceContainerLow: const Color(0xFFFFFFFF),
-            surfaceContainer: const Color(0xFFECEFF5),
-            surfaceContainerHigh: const Color(0xFFE4E8F1),
-            surfaceContainerHighest: const Color(0xFFDCE1EC),
+            surfaceContainer: const Color(0xFFEFEFED),
+            surfaceContainerHigh: const Color(0xFFE7E7E4),
+            surfaceContainerHighest: const Color(0xFFDFDFDB),
           );
     final hairline = colorScheme.outlineVariant.withValues(
-      alpha: brightness == Brightness.dark ? 0.28 : 0.42,
+      alpha: brightness == Brightness.dark ? 0.24 : 0.34,
     );
     return ThemeData(
       useMaterial3: true,

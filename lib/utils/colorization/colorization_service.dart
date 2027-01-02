@@ -175,6 +175,9 @@ class ColorizationService {
   /// 每部漫画的封面三阶画风 DNA 缓存（cid@sourceKey → CoverPalette?）
   final Map<String, CoverPalette?> _coverPalettes = {};
 
+  /// single-flight：防止进阅读器首屏多页同时触发 3~4 次重复封面下载与重复解码
+  final Map<String, Future<CoverPalette?>> _paletteInFlight = {};
+
   CoverPalette? _activePalette;
 
   bool get hasActivePalette => _activePalette != null;
@@ -188,26 +191,36 @@ class ColorizationService {
     return _coverPalettes['$cid@$sourceKey'];
   }
 
-  /// 按漫画 id 获取（并缓存）封面三阶画风 DNA 与肤色色卡。
-  Future<CoverPalette?> paletteForComic(String cid, String sourceKey) async {
+  /// 按漫画 id 获取（并缓存）封面三阶画风 DNA 与肤色色卡（后台 Isolate 解析 + single-flight 去重）。
+  Future<CoverPalette?> paletteForComic(String cid, String sourceKey) {
     final key = '$cid@$sourceKey';
-    if (_coverPalettes.containsKey(key)) return _coverPalettes[key];
-    CoverPalette? p;
-    try {
-      final cover = await _loadCoverBytes(cid, sourceKey);
-      if (cover != null) {
-        p = CoverPaletteExtractor.fromBytes(cover);
-        if (p != null && !p.isValid) {
-          Log.info('Colorization',
-              'cover of $key is monochrome (frac=${p.chromaFrac.toStringAsFixed(3)} sat=${p.sat.toStringAsFixed(1)}), skip cover style');
-          p = null;
-        }
-      }
-    } catch (e) {
-      Log.warning('Colorization', 'cover palette load failed ($key): $e');
+    if (_coverPalettes.containsKey(key)) {
+      return Future.value(_coverPalettes[key]);
     }
-    _coverPalettes[key] = p;
-    return p;
+    final existing = _paletteInFlight[key];
+    if (existing != null) return existing;
+
+    final fut = () async {
+      CoverPalette? p;
+      try {
+        final cover = await _loadCoverBytes(cid, sourceKey);
+        if (cover != null) {
+          p = await CoverPaletteExtractor.fromBytesAsync(cover);
+          if (p != null && !p.isValid) {
+            Log.info('Colorization',
+                'cover of $key is monochrome (frac=${p.chromaFrac.toStringAsFixed(3)} sat=${p.sat.toStringAsFixed(1)}), skip cover style');
+            p = null;
+          }
+        }
+      } catch (e) {
+        Log.warning('Colorization', 'cover palette load failed ($key): $e');
+      }
+      _coverPalettes[key] = p;
+      _paletteInFlight.remove(key);
+      return p;
+    }();
+    _paletteInFlight[key] = fut;
+    return fut;
   }
 
   /// 后台预热封面画风 DNA（进阅读器时立刻触发，避免首屏等待封面下载）
@@ -425,6 +438,29 @@ class ColorizationService {
     } catch (e, s) {
       Log.error('Colorization', 'resetNativeSession failed: $e\n$s');
     }
+  }
+
+  /// 磁盘缓存快路径：翻回已看页或翻到已预上色完成的下一页时，直接跳过原图读盘与推理队列（~3ms 秒显）
+  Future<Uint8List?> getDiskCachedColorized({
+    required String cacheKey,
+    required ColorizationParams params,
+    CoverPalette? palette,
+  }) async {
+    if (_cacheDir == null) return null;
+    final resolved = await ColorizationModelManager.resolveActiveModel(
+      variantOverride: params.variantOverride,
+    );
+    if (resolved == null) return null;
+    final (_, modelType, variantId) = resolved;
+    final activePalette = palette ?? _activePalette;
+    final palKey = (params.stylePreset == 'cover' &&
+            activePalette != null &&
+            activePalette.isValid)
+        ? '_c${activePalette.fingerprint}'
+        : '';
+    final fullKey =
+        '${_cacheVersion}_${variantId}_${modelType}_${cacheKey}_${params.cacheFingerprint}$palKey';
+    return _getFromCache(fullKey);
   }
 
   /// 处理单页图片字节，返回上色后的 JPEG 字节（官彩页则零损原样返回原字节）

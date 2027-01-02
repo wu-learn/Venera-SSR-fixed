@@ -249,27 +249,55 @@ class ColorizationModelManager {
     return result;
   }
 
-  /// 解析实际生效的 (modelPath, modelType, variantId)（支持单本覆盖；若覆盖变体未下载则回退全局）
+  /// 内存热缓存：避免每翻一页重复走 getApplicationSupportDirectory + SharedPreferences + File.stat
+  static String? _cachedSupportDir;
+  static final Map<String, (String, String, String)?> _resolvedCache = {};
+
+  static Future<String> _getSupportDirPath() async {
+    if (_cachedSupportDir != null) return _cachedSupportDir!;
+    final dir = await getApplicationSupportDirectory();
+    _cachedSupportDir = dir.path;
+    return _cachedSupportDir!;
+  }
+
+  static void invalidateResolveCache() {
+    _resolvedCache.clear();
+  }
+
+  /// 解析实际生效的 (modelPath, modelType, variantId)（支持单本覆盖；内存热缓存命中 <0.01ms）
   static Future<(String, String, String)?> resolveActiveModel({
     String? variantOverride,
   }) async {
-    final dir = await getApplicationSupportDirectory();
+    final cacheKey = variantOverride ?? '';
+    if (_resolvedCache.containsKey(cacheKey)) {
+      return _resolvedCache[cacheKey];
+    }
+    final dirPath = await _getSupportDirPath();
     if (variantOverride != null && variantOverride.isNotEmpty) {
       final v = variantById(variantOverride);
-      final f = File(path.join(dir.path, v.fileName));
+      final f = File(path.join(dirPath, v.fileName));
       if (await f.exists() && await f.length() > _validModelMinSize) {
-        return (f.path, v.type, v.id);
+        final hit = (f.path, v.type, v.id);
+        _resolvedCache[cacheKey] = hit;
+        return hit;
       }
     }
     final p = await ensureModelAvailable();
-    if (p == null) return null;
+    if (p == null) {
+      _resolvedCache[cacheKey] = null;
+      return null;
+    }
     if (await isCustomModelActive()) {
       final t = await getCustomModelType();
       await getSelectedVariant();
-      return (p, (t != null && t.isNotEmpty) ? t : _variant.type, 'custom');
+      final hit = (p, (t != null && t.isNotEmpty) ? t : _variant.type, 'custom');
+      _resolvedCache[cacheKey] = hit;
+      return hit;
     }
     await getSelectedVariant();
-    return (p, _variant.type, _variant.id);
+    final hit = (p, _variant.type, _variant.id);
+    _resolvedCache[cacheKey] = hit;
+    return hit;
   }
 
   /// 回退到内置（下载）模型：删除自选模型文件，清空自选状态。
@@ -280,6 +308,7 @@ class ColorizationModelManager {
       await targetFile.delete();
     }
     _cachedModelPath = null;
+    invalidateResolveCache();
     _customModelActive = false;
     _customModelName = null;
     _customModelType = null;
@@ -297,6 +326,7 @@ class ColorizationModelManager {
   }) async {
     final dir = await getApplicationSupportDirectory();
     _cachedModelPath = path.join(dir.path, customModelFileName);
+    invalidateResolveCache();
     _customModelActive = true;
     _customModelName = displayName;
     _customModelType = type;
@@ -377,6 +407,7 @@ class ColorizationModelManager {
   static Future<void> setSelectedVariant(String id) async {
     _selectedVariant = id;
     _cachedModelPath = null;
+    invalidateResolveCache();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_variantKey, id);
   }
@@ -434,6 +465,7 @@ class ColorizationModelManager {
           if (downloaded > minSize) {
             await File(tempPath).rename(targetPath);
             _cachedModelPath = targetPath;
+            invalidateResolveCache();
             _downloadProgress = 1.0;
             reportStatus('Download complete');
             return;
@@ -569,6 +601,7 @@ class ColorizationModelManager {
       await bakFile.delete();
     }
     _cachedModelPath = null;
+    invalidateResolveCache();
   }
 }
 

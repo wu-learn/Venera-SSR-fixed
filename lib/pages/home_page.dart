@@ -1,5 +1,3 @@
-import 'dart:ui';
-
 import 'package:flutter/material.dart';
 import 'package:sliver_tools/sliver_tools.dart';
 import 'package:url_launcher/url_launcher_string.dart';
@@ -58,37 +56,31 @@ class _SearchBar extends StatelessWidget {
     final cs = context.colorScheme;
     return SliverToBoxAdapter(
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
         child: Material(
-          color: cs.surfaceContainerLow,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-            side: BorderSide(
-              color: cs.outlineVariant.withValues(alpha: 0.36),
-              width: 0.6,
-            ),
-          ),
+          color: cs.surfaceContainer,
+          borderRadius: BorderRadius.circular(12),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             onTap: () {
               context.to(() => const SearchPage());
             },
             child: SizedBox(
-              height: App.isMobile ? 44 : 42,
+              height: App.isMobile ? 40 : 38,
               child: Row(
                 children: [
-                  const SizedBox(width: 14),
+                  const SizedBox(width: 13),
                   Icon(
                     Icons.search_rounded,
-                    size: 19,
+                    size: 18,
                     color: cs.onSurfaceVariant,
                   ),
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       'Search'.tl,
                       style: TextStyle(
-                        fontSize: 14.5,
+                        fontSize: 14,
                         color: cs.onSurfaceVariant,
                       ),
                       maxLines: 1,
@@ -168,200 +160,131 @@ class _ContinueReadingHeroState extends State<_ContinueReadingHero> {
 
     return SliverToBoxAdapter(
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 2, 16, 12),
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
         child: Container(
-          height: 152,
+          height: 136,
           decoration: BoxDecoration(
             color: cs.surfaceContainerLow,
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(
-              color: cs.outlineVariant.withValues(alpha: 0.36),
-              width: 0.6,
-            ),
+            borderRadius: BorderRadius.circular(16),
             boxShadow: [
               BoxShadow(
-                color: Colors.black.withValues(alpha: isDark ? 0.32 : 0.06),
-                blurRadius: 16,
-                offset: const Offset(0, 6),
+                color: Colors.black.withValues(alpha: isDark ? 0.28 : 0.045),
+                blurRadius: 14,
+                offset: const Offset(0, 4),
               ),
             ],
           ),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             onTap: openComic,
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                // 柔和封面高斯模糊氛围底图
-                ImageFiltered(
-                  imageFilter: ImageFilter.blur(sigmaX: 26, sigmaY: 26),
-                  child: Opacity(
-                    opacity: isDark ? 0.28 : 0.16,
-                    child: AnimatedImage(
-                      image: HistoryImageProvider(item),
-                      fit: BoxFit.cover,
-                    ),
-                  ),
-                ),
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.centerLeft,
-                      end: Alignment.centerRight,
-                      colors: [
-                        cs.surfaceContainerLow.withValues(alpha: 0.62),
-                        cs.surfaceContainerLow.withValues(alpha: 0.92),
-                      ],
-                    ),
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.all(14),
-                  child: Row(
-                    children: [
-                      Hero(
-                        tag: "cover$heroID",
-                        child: Container(
-                          width: 88,
-                          height: 124,
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(11),
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.black.withValues(alpha: 0.22),
-                                blurRadius: 10,
-                                offset: const Offset(0, 4),
-                              ),
-                            ],
+            child: Padding(
+              padding: const EdgeInsets.all(13),
+              child: Row(
+                children: [
+                  Hero(
+                    tag: "cover$heroID",
+                    child: Container(
+                      width: 78,
+                      height: 110,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(9),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.16),
+                            blurRadius: 8,
+                            offset: const Offset(0, 3),
                           ),
-                          clipBehavior: Clip.antiAlias,
-                          child: AnimatedImage(
-                            image: HistoryImageProvider(item),
-                            fit: BoxFit.cover,
+                        ],
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: AnimatedImage(
+                        image: HistoryImageProvider(item),
+                        fit: BoxFit.cover,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '继续阅读 · $pageInfo',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: cs.onSurfaceVariant,
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 14),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                        const SizedBox(height: 5),
+                        Text(
+                          item.title.replaceAll('\n', ''),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w700,
+                            height: 1.28,
+                            color: cs.onSurface,
+                          ),
+                        ),
+                        const Spacer(),
+                        if (progress != null) ...[
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(2),
+                            child: LinearProgressIndicator(
+                              value: progress,
+                              minHeight: 2.5,
+                              backgroundColor: cs.surfaceContainerHigh,
+                            ),
+                          ),
+                          const SizedBox(height: 9),
+                        ],
+                        Row(
                           children: [
-                            Row(
-                              children: [
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 2.5,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: cs.primaryContainer,
-                                    borderRadius: BorderRadius.circular(6),
-                                  ),
-                                  child: Text(
-                                    '继续阅读',
-                                    style: TextStyle(
-                                      fontSize: 10.5,
-                                      fontWeight: FontWeight.w700,
-                                      color: cs.onPrimaryContainer,
-                                    ),
-                                  ),
+                            Expanded(
+                              child: Text(
+                                item.subtitle.isNotEmpty
+                                    ? item.subtitle
+                                    : (ComicSource.find(item.type.sourceKey)
+                                            ?.name ??
+                                        'Local'.tl),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: cs.onSurfaceVariant,
                                 ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    pageInfo,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 11.5,
-                                      fontWeight: FontWeight.w600,
-                                      color: cs.onSurfaceVariant,
-                                    ),
-                                  ),
-                                ),
-                              ],
+                              ),
                             ),
-                            const SizedBox(height: 8),
-                            Text(
-                              item.title.replaceAll('\n', ''),
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 15.5,
-                                fontWeight: FontWeight.w700,
-                                height: 1.25,
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 13,
+                                vertical: 5.5,
+                              ),
+                              decoration: BoxDecoration(
                                 color: cs.onSurface,
+                                borderRadius: BorderRadius.circular(999),
                               ),
-                            ),
-                            const Spacer(),
-                            if (progress != null) ...[
-                              ClipRRect(
-                                borderRadius: BorderRadius.circular(4),
-                                child: LinearProgressIndicator(
-                                  value: progress,
-                                  minHeight: 4,
-                                  backgroundColor:
-                                      cs.surfaceContainerHighest,
+                              child: Text(
+                                '继续',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: cs.surface,
                                 ),
                               ),
-                              const SizedBox(height: 8),
-                            ],
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    item.subtitle.isNotEmpty
-                                        ? item.subtitle
-                                        : (ComicSource.find(item.type.sourceKey)
-                                                ?.name ??
-                                            'Local'.tl),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 11.5,
-                                      color: cs.onSurfaceVariant,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                    vertical: 6,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: cs.primary,
-                                    borderRadius: BorderRadius.circular(10),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        Icons.play_arrow_rounded,
-                                        size: 15,
-                                        color: cs.onPrimary,
-                                      ),
-                                      const SizedBox(width: 3),
-                                      Text(
-                                        '继续',
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w700,
-                                          color: cs.onPrimary,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ],
                             ),
                           ],
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
@@ -415,138 +338,102 @@ class _QuickActionDockState extends State<_QuickActionDock> {
     final srcCount = ComicSource.all().length;
     final updates = _followUpdatesCount;
 
-    Widget tile({
+    Widget entry({
       required IconData icon,
-      required Color accent,
       required String label,
-      required String sub,
-      bool highlightDot = false,
+      String? count,
+      bool dot = false,
       required VoidCallback onTap,
     }) {
       return Expanded(
-        child: Material(
-          color: cs.surfaceContainerLow,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(15),
-            side: BorderSide(
-              color: cs.outlineVariant.withValues(alpha: 0.34),
-              width: 0.6,
-            ),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: onTap,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 6),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Stack(
-                    clipBehavior: Clip.none,
-                    children: [
-                      Container(
-                        width: 36,
-                        height: 36,
-                        decoration: BoxDecoration(
-                          color: accent.withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(11),
-                        ),
-                        child: Icon(icon, size: 19, color: accent),
-                      ),
-                      if (highlightDot)
-                        Positioned(
-                          right: -2,
-                          top: -2,
-                          child: Container(
-                            width: 9,
-                            height: 9,
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF16A34A),
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: cs.surfaceContainerLow,
-                                width: 1.5,
-                              ),
-                            ),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    Icon(icon, size: 20, color: cs.onSurface),
+                    if (dot)
+                      Positioned(
+                        right: -3,
+                        top: -2,
+                        child: Container(
+                          width: 6,
+                          height: 6,
+                          decoration: BoxDecoration(
+                            color: cs.primary,
+                            shape: BoxShape.circle,
                           ),
                         ),
-                    ],
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 5),
+                Text(
+                  count != null ? '$label $count' : label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: cs.onSurfaceVariant,
                   ),
-                  const SizedBox(height: 6),
-                  Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: cs.onSurface,
-                    ),
-                  ),
-                  const SizedBox(height: 1),
-                  Text(
-                    sub,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      color: cs.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         ),
       );
     }
 
+    // 整合成单条克制中性快捷栏（不再使用 4 个花哨糖果色方块抢漫画封面风头）
     return SliverToBoxAdapter(
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
-        child: Row(
-          children: [
-            tile(
-              icon: Icons.palette_rounded,
-              accent: const Color(0xFFF43F5E),
-              label: 'AI上色',
-              sub: colorizeOn ? '已开启' : '去设置',
-              highlightDot: colorizeOn,
-              onTap: () => context.to(() => const ColorizationSettings()),
-            ),
-            const SizedBox(width: 8),
-            tile(
-              icon: Icons.folder_special_rounded,
-              accent: const Color(0xFF6366F1),
-              label: 'Local'.tl,
-              sub: '$localCount 本',
-              onTap: () => context.to(() => const LocalComicsPage()),
-            ),
-            const SizedBox(width: 8),
-            tile(
-              icon: Icons.notifications_active_rounded,
-              accent: const Color(0xFFF59E0B),
-              label: '追更',
-              sub: updates > 0 ? '$updates 更新' : '查看动态',
-              highlightDot: updates > 0,
-              onTap: () => context.to(() => FollowUpdatesPage()),
-            ),
-            const SizedBox(width: 8),
-            tile(
-              icon: Icons.extension_rounded,
-              accent: const Color(0xFF10B981),
-              label: '漫画源',
-              sub: '$srcCount 个源',
-              onTap: () => context.to(() => const ComicSourcePage()),
-            ),
-          ],
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+        child: Material(
+          color: cs.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(14),
+          clipBehavior: Clip.antiAlias,
+          child: Row(
+            children: [
+              entry(
+                icon: Icons.palette_outlined,
+                label: '上色',
+                dot: colorizeOn,
+                onTap: () => context.to(() => const ColorizationSettings()),
+              ),
+              entry(
+                icon: Icons.folder_outlined,
+                label: 'Local'.tl,
+                count: localCount > 0 ? '$localCount' : null,
+                onTap: () => context.to(() => const LocalComicsPage()),
+              ),
+              entry(
+                icon: Icons.notifications_none_rounded,
+                label: '追更',
+                count: updates > 0 ? '$updates' : null,
+                dot: updates > 0,
+                onTap: () => context.to(() => FollowUpdatesPage()),
+              ),
+              entry(
+                icon: Icons.extension_outlined,
+                label: '漫画源',
+                count: srcCount > 0 ? '$srcCount' : null,
+                onTap: () => context.to(() => const ComicSourcePage()),
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
 }
 
-/// 无边框杂志感分区标题栏（B漫 / Kotatsu / Panels 风格：不再给每个板块套厚重外框）
 Widget _buildEditorialHeader({
   required BuildContext context,
   required String title,
@@ -556,34 +443,25 @@ Widget _buildEditorialHeader({
 }) {
   final cs = Theme.of(context).colorScheme;
   return Padding(
-    padding: const EdgeInsets.fromLTRB(16, 6, 10, 10),
+    padding: const EdgeInsets.fromLTRB(16, 8, 12, 10),
     child: Row(
       children: [
-        Container(
-          width: 3.5,
-          height: 16,
-          decoration: BoxDecoration(
-            color: cs.primary,
-            borderRadius: BorderRadius.circular(2),
-          ),
-        ),
-        const SizedBox(width: 8),
         Text(
           title,
           style: TextStyle(
             fontSize: 17,
             fontWeight: FontWeight.w700,
-            letterSpacing: -0.2,
+            letterSpacing: -0.3,
             color: cs.onSurface,
           ),
         ),
         if (count != null) ...[
-          const SizedBox(width: 7),
+          const SizedBox(width: 6),
           Text(
             '$count',
             style: TextStyle(
-              fontSize: 12.5,
-              fontWeight: FontWeight.w600,
+              fontSize: 13,
+              fontWeight: FontWeight.w500,
               color: cs.onSurfaceVariant,
             ),
           ),
@@ -594,10 +472,10 @@ Widget _buildEditorialHeader({
           const SizedBox(width: 4),
         ],
         InkWell(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(8),
           onTap: onMore,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -605,13 +483,13 @@ Widget _buildEditorialHeader({
                   '全部',
                   style: TextStyle(
                     fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: FontWeight.w500,
                     color: cs.onSurfaceVariant,
                   ),
                 ),
                 Icon(
                   Icons.chevron_right_rounded,
-                  size: 18,
+                  size: 16,
                   color: cs.onSurfaceVariant,
                 ),
               ],

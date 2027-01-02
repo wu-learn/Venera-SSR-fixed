@@ -221,7 +221,9 @@ class _GalleryModeState extends State<_GalleryMode>
     );
     ColorizationService.instance.revisionNotifier.addListener(_onColorRevisionChanged);
     Future.microtask(() {
+      if (!mounted) return;
       context.readerScaffold.setFloatingButton(0);
+      cache(reader.page);
     });
     super.initState();
   }
@@ -382,8 +384,6 @@ class _GalleryModeState extends State<_GalleryMode>
               endIndex,
             );
 
-            cache(index);
-
             photoViewControllers[index] ??= PhotoViewController();
 
             if (reader.imagesPerPage == 1 || pageImages.length == 1) {
@@ -440,6 +440,7 @@ class _GalleryModeState extends State<_GalleryMode>
               '${reader.cid}@${reader.eid}',
               i,
             );
+            cache(i);
             context.readerScaffold.update();
             // Auto close toolbar when entering chapter comments page
             if (isChapterCommentsPage(i) && context.readerScaffold.isOpen) {
@@ -752,10 +753,12 @@ class _ContinuousModeState extends State<_ContinuousMode>
   bool isZoomedIn = false;
   bool isLongPressing = false;
   Timer? _preColorizeTimer;
+  int _lastAnchoredPage = -1;
 
   void _onColorRevisionChanged() {
     if (!mounted) return;
     cached.fillRange(0, cached.length, false);
+    _lastAnchoredPage = -1;
     setState(() {});
   }
 
@@ -799,6 +802,12 @@ class _ContinuousModeState extends State<_ContinuousMode>
       }
     }
     var page = minVisible.clamp(1, reader.maxPage);
+    if (page == _lastAnchoredPage) {
+      // 仅在锚点页真正变化时才重排队列与重启预加载定时器，
+      // 彻底消除 60-120Hz 滚动逐帧重算并避免慢滑时饿死后台顺序预上色！
+      return;
+    }
+    _lastAnchoredPage = page;
     if (page != reader.page) {
       reader.setPage(page);
       context.readerScaffold.update();

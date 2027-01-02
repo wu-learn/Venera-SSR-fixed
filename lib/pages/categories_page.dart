@@ -213,27 +213,15 @@ class _CategoryPage extends StatelessWidget {
       builder: (context) {
         final cs = Theme.of(context).colorScheme;
         return Padding(
-          padding: const EdgeInsets.fromLTRB(2, 12, 4, 10),
-          child: Row(
-            children: [
-              Container(
-                width: 3.5,
-                height: 15,
-                decoration: BoxDecoration(
-                  color: cs.primary,
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Text(
-                title.tl,
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w700,
-                  color: cs.onSurface,
-                ),
-              ),
-            ],
+          padding: const EdgeInsets.fromLTRB(2, 16, 4, 10),
+          child: Text(
+            title.tl,
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.w700,
+              letterSpacing: -0.2,
+              color: cs.onSurface,
+            ),
           ),
         );
       },
@@ -245,30 +233,27 @@ class _CategoryPage extends StatelessWidget {
       builder: (context) {
         final cs = Theme.of(context).colorScheme;
         return Padding(
-          padding: const EdgeInsets.fromLTRB(2, 10, 0, 8),
+          padding: const EdgeInsets.fromLTRB(2, 14, 0, 8),
           child: Row(
             children: [
-              Container(
-                width: 3.5,
-                height: 15,
-                decoration: BoxDecoration(
-                  color: cs.primary,
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-              const SizedBox(width: 8),
               Text(
                 title.tl,
                 style: TextStyle(
                   fontSize: 16,
                   fontWeight: FontWeight.w700,
+                  letterSpacing: -0.2,
                   color: cs.onSurface,
                 ),
               ),
               const Spacer(),
               IconButton(
+                visualDensity: VisualDensity.compact,
                 onPressed: onRefresh,
-                icon: const Icon(Icons.refresh_rounded, size: 20),
+                icon: Icon(
+                  Icons.refresh_rounded,
+                  size: 19,
+                  color: cs.onSurfaceVariant,
+                ),
               ),
             ],
           ),
@@ -278,31 +263,16 @@ class _CategoryPage extends StatelessWidget {
   }
 
   Widget buildTags(List<CategoryItem> categories) {
-    return Builder(
-      builder: (context) {
-        final cs = Theme.of(context).colorScheme;
-        return Container(
-          width: double.infinity,
-          margin: const EdgeInsets.only(bottom: 10),
-          padding: const EdgeInsets.all(10),
-          decoration: BoxDecoration(
-            color: cs.surfaceContainerLow,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: cs.outlineVariant.withValues(alpha: 0.34),
-              width: 0.6,
-            ),
-          ),
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: List<Widget>.generate(
-              categories.length,
-              (index) => buildCategory(categories[index]),
-            ),
-          ),
-        );
-      },
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: List<Widget>.generate(
+          categories.length,
+          (index) => buildCategory(categories[index]),
+        ),
+      ),
     );
   }
 

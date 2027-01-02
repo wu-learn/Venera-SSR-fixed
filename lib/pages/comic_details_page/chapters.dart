@@ -78,20 +78,52 @@ class _NormalComicChaptersState extends State<_NormalComicChapters> {
         return SliverMainAxisGroup(
           slivers: [
             SliverToBoxAdapter(
-              child: ListTile(
-                title: Text("Chapters".tl),
-                trailing: Tooltip(
-                  message: "Order".tl,
-                  child: IconButton(
-                    icon: Icon(reverse
-                        ? Icons.vertical_align_top
-                        : Icons.vertical_align_bottom_outlined),
-                    onPressed: () {
-                      setState(() {
-                        reverse = !reverse;
-                      });
-                    },
-                  ),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 14, 8),
+                child: Row(
+                  children: [
+                    Text(
+                      "${"Chapters".tl} · ${chapters.length}",
+                      style: TextStyle(
+                        fontSize: 16.5,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.3,
+                        color: context.colorScheme.onSurface,
+                      ),
+                    ),
+                    const Spacer(),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: () => setState(() => reverse = !reverse),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 4,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              reverse
+                                  ? Icons.arrow_upward_rounded
+                                  : Icons.arrow_downward_rounded,
+                              size: 14,
+                              color: context.colorScheme.onSurfaceVariant,
+                            ),
+                            const SizedBox(width: 3),
+                            Text(
+                              reverse ? '倒序' : '正序',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w500,
+                                color: context.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -104,41 +136,68 @@ class _NormalComicChaptersState extends State<_NormalComicChapters> {
                   }
                   var key = chapters.ids.elementAt(i);
                   var value = chapters[key]!;
-                  bool visited = (history?.readEpisode ?? {}).contains(i + 1);
+                  final epNum = i + 1;
+                  final bool isCurrent = history != null && history!.ep == epNum;
+                  final bool visited =
+                      (history?.readEpisode ?? {}).contains(epNum.toString()) ||
+                      (history?.readEpisode ?? {}).contains(epNum);
+                  final cs = context.colorScheme;
                   return Padding(
                     padding: const EdgeInsets.all(4),
                     child: Material(
-                      color: visited
-                          ? context.colorScheme.surfaceContainerLowest
-                          : context.colorScheme.surfaceContainerLow,
+                      color: isCurrent
+                          ? cs.primaryContainer.withValues(alpha: 0.78)
+                          : (visited
+                              ? cs.surfaceContainerLowest
+                              : cs.surfaceContainerLow),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(12),
                         side: BorderSide(
-                          color: context.colorScheme.outlineVariant
-                              .withValues(alpha: visited ? 0.25 : 0.42),
-                          width: 0.6,
+                          color: isCurrent
+                              ? cs.primary.withValues(alpha: 0.55)
+                              : cs.outlineVariant
+                                  .withValues(alpha: visited ? 0.25 : 0.42),
+                          width: isCurrent ? 1.1 : 0.6,
                         ),
                       ),
                       clipBehavior: Clip.antiAlias,
                       child: InkWell(
-                        onTap: () => state.read(i + 1),
+                        onTap: () => state.read(epNum),
                         child: Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 10),
-                          child: Center(
-                            child: Text(
-                              value,
-                              maxLines: 1,
-                              textAlign: TextAlign.center,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 13.5,
-                                fontWeight:
-                                    visited ? FontWeight.w400 : FontWeight.w500,
-                                color: visited
-                                    ? context.colorScheme.outline
-                                    : context.colorScheme.onSurface,
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              if (isCurrent) ...[
+                                Icon(
+                                  Icons.play_arrow_rounded,
+                                  size: 14,
+                                  color: cs.primary,
+                                ),
+                                const SizedBox(width: 2),
+                              ],
+                              Flexible(
+                                child: Text(
+                                  value,
+                                  maxLines: 1,
+                                  textAlign: TextAlign.center,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: isCurrent
+                                        ? FontWeight.w700
+                                        : (visited
+                                            ? FontWeight.w400
+                                            : FontWeight.w500),
+                                    color: isCurrent
+                                        ? cs.onPrimaryContainer
+                                        : (visited
+                                            ? cs.outline
+                                            : cs.onSurface),
+                                  ),
+                                ),
                               ),
-                            ),
+                            ],
                           ),
                         ),
                       ),
@@ -148,26 +207,26 @@ class _NormalComicChaptersState extends State<_NormalComicChapters> {
               ),
               gridDelegate: const SliverGridDelegateWithFixedHeight(
                 maxCrossAxisExtent: 250,
-                itemHeight: 48,
+                itemHeight: 46,
               ),
-            ).sliverPadding(const EdgeInsets.symmetric(horizontal: 8)),
+            ).sliverPadding(const EdgeInsets.symmetric(horizontal: 10)),
             if (!canShowAll)
               SliverToBoxAdapter(
-                child: Align(
-                  alignment: Alignment.center,
-                  child: TextButton.icon(
-                    icon: const Icon(Icons.arrow_drop_down),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 10, 14, 4),
+                  child: FilledButton.tonalIcon(
                     onPressed: () {
                       setState(() {
                         showAll = true;
                       });
                     },
+                    icon: const Icon(Icons.expand_more_rounded, size: 18),
                     label: Text("${"Show all".tl} (${chapters.length})"),
-                  ).paddingTop(12),
+                  ),
                 ),
               ),
             const SliverToBoxAdapter(
-              child: Divider(),
+              child: SizedBox(height: 12),
             ),
           ],
         );
@@ -264,20 +323,52 @@ class _GroupedComicChaptersState extends State<_GroupedComicChapters>
         return SliverMainAxisGroup(
           slivers: [
             SliverToBoxAdapter(
-              child: ListTile(
-                title: Text("Chapters".tl),
-                trailing: Tooltip(
-                  message: "Order".tl,
-                  child: IconButton(
-                    icon: Icon(reverse
-                        ? Icons.vertical_align_top
-                        : Icons.vertical_align_bottom_outlined),
-                    onPressed: () {
-                      setState(() {
-                        reverse = !reverse;
-                      });
-                    },
-                  ),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 14, 6),
+                child: Row(
+                  children: [
+                    Text(
+                      "${"Chapters".tl} · ${group.length}",
+                      style: TextStyle(
+                        fontSize: 16.5,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.3,
+                        color: context.colorScheme.onSurface,
+                      ),
+                    ),
+                    const Spacer(),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: () => setState(() => reverse = !reverse),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 4,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              reverse
+                                  ? Icons.arrow_upward_rounded
+                                  : Icons.arrow_downward_rounded,
+                              size: 14,
+                              color: context.colorScheme.onSurfaceVariant,
+                            ),
+                            const SizedBox(width: 3),
+                            Text(
+                              reverse ? '倒序' : '正序',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w500,
+                                color: context.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -308,33 +399,71 @@ class _GroupedComicChaptersState extends State<_GroupedComicChapters>
                   }
                   String rawIndex = (chapterIndex + 1).toString();
                   String groupedIndex = "${index + 1}-${i + 1}";
+                  final bool isCurrent = history != null &&
+                      history!.group == (index + 1) &&
+                      history!.ep == (i + 1);
                   bool visited = false;
                   if (history != null) {
                     visited = history!.readEpisode.contains(groupedIndex) ||
                         history!.readEpisode.contains(rawIndex);
                   }
+                  final cs = context.colorScheme;
                   return Padding(
-                    padding: const EdgeInsets.fromLTRB(4, 4, 4, 4),
+                    padding: const EdgeInsets.all(4),
                     child: Material(
-                      color: context.colorScheme.surfaceContainerLow,
-                      borderRadius: BorderRadius.circular(12),
+                      color: isCurrent
+                          ? cs.primaryContainer.withValues(alpha: 0.78)
+                          : (visited
+                              ? cs.surfaceContainerLowest
+                              : cs.surfaceContainerLow),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        side: BorderSide(
+                          color: isCurrent
+                              ? cs.primary.withValues(alpha: 0.55)
+                              : cs.outlineVariant
+                                  .withValues(alpha: visited ? 0.25 : 0.42),
+                          width: isCurrent ? 1.1 : 0.6,
+                        ),
+                      ),
+                      clipBehavior: Clip.antiAlias,
                       child: InkWell(
                         onTap: () => state.read(chapterIndex + 1),
-                        borderRadius: BorderRadius.circular(12),
                         child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
-                          child: Center(
-                            child: Text(
-                              value,
-                              maxLines: 1,
-                              textAlign: TextAlign.center,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: visited
-                                    ? context.colorScheme.outline
-                                    : null,
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              if (isCurrent) ...[
+                                Icon(
+                                  Icons.play_arrow_rounded,
+                                  size: 14,
+                                  color: cs.primary,
+                                ),
+                                const SizedBox(width: 2),
+                              ],
+                              Flexible(
+                                child: Text(
+                                  value,
+                                  maxLines: 1,
+                                  textAlign: TextAlign.center,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: isCurrent
+                                        ? FontWeight.w700
+                                        : (visited
+                                            ? FontWeight.w400
+                                            : FontWeight.w500),
+                                    color: isCurrent
+                                        ? cs.onPrimaryContainer
+                                        : (visited
+                                            ? cs.outline
+                                            : cs.onSurface),
+                                  ),
+                                ),
                               ),
-                            ),
+                            ],
                           ),
                         ),
                       ),
@@ -344,26 +473,26 @@ class _GroupedComicChaptersState extends State<_GroupedComicChapters>
               ),
               gridDelegate: const SliverGridDelegateWithFixedHeight(
                 maxCrossAxisExtent: 250,
-                itemHeight: 48,
+                itemHeight: 46,
               ),
-            ).sliverPadding(const EdgeInsets.symmetric(horizontal: 8)),
+            ).sliverPadding(const EdgeInsets.symmetric(horizontal: 10)),
             if (!canShowAll)
               SliverToBoxAdapter(
-                child: Align(
-                  alignment: Alignment.center,
-                  child: TextButton.icon(
-                    icon: const Icon(Icons.arrow_drop_down),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 10, 14, 4),
+                  child: FilledButton.tonalIcon(
                     onPressed: () {
                       setState(() {
                         showAll = true;
                       });
                     },
+                    icon: const Icon(Icons.expand_more_rounded, size: 18),
                     label: Text("${"Show all".tl} (${group.length})"),
-                  ).paddingTop(12),
+                  ),
                 ),
               ),
             const SliverToBoxAdapter(
-              child: Divider(),
+              child: SizedBox(height: 12),
             ),
           ],
         );

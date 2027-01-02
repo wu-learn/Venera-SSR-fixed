@@ -511,18 +511,8 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
     final cs = context.colorScheme;
 
     if (isMobile) {
-      // 移动端：干净的 4 格图标+文字工具卡片（主阅读/下载按钮固定在底部毛玻璃栏）
+      // 移动端去重整合：「收藏 / 下载 / 继续阅读」统一放到底部常驻栏，此处仅保留次级轻操作（无套娃边框、无彩色杂色）
       final items = <Widget>[
-        _CompactIconTab(
-          icon: (isFavorite || isAddToLocalFav)
-              ? Icons.bookmark_rounded
-              : Icons.bookmark_outline_rounded,
-          label: 'Favorite'.tl,
-          active: isFavorite || isAddToLocalFav,
-          accent: const Color(0xFF8B5CF6),
-          onTap: openFavPanel,
-          onLongPress: quickFavorite,
-        ),
         if (data!.isLiked != null)
           _CompactIconTab(
             icon: isLiked ? Icons.favorite_rounded : Icons.favorite_border_rounded,
@@ -532,112 +522,36 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
                 .toString(),
             active: isLiked,
             isLoading: isLiking,
-            accent: const Color(0xFFF43F5E),
+            accent: cs.primary,
             onTap: likeOrUnlike,
           ),
         if (comicSource.commentsLoader != null)
           _CompactIconTab(
             icon: Icons.chat_bubble_outline_rounded,
             label: (comic.commentCount ?? 'Comments'.tl).toString(),
-            accent: const Color(0xFF10B981),
+            accent: cs.onSurface,
             onTap: showComments,
           ),
         if (hasHistory)
           _CompactIconTab(
             icon: Icons.replay_rounded,
-            label: 'Start'.tl,
-            accent: const Color(0xFFF59E0B),
+            label: '从头看',
+            accent: cs.onSurface,
             onTap: read,
           ),
         _CompactIconTab(
-          icon: Icons.share_rounded,
+          icon: Icons.share_outlined,
           label: 'Share'.tl,
-          accent: const Color(0xFF3B82F6),
+          accent: cs.onSurface,
           onTap: share,
         ),
       ];
       return SliverLazyToBoxAdapter(
-        child: Column(
-          children: [
-            Container(
-              margin: const EdgeInsets.fromLTRB(16, 4, 16, 10),
-              padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
-              decoration: BoxDecoration(
-                color: cs.surfaceContainerLow,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(
-                  color: cs.outlineVariant.withValues(alpha: 0.34),
-                  width: 0.6,
-                ),
-              ),
-              child: Row(
-                children: [for (final item in items) Expanded(child: item)],
-              ),
-            ),
-            if (history != null)
-              Container(
-                margin: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                decoration: BoxDecoration(
-                  color: cs.primaryContainer.withValues(alpha: 0.42),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Row(
-                  children: [
-                    Icon(Icons.history_rounded, size: 17, color: cs.primary),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Builder(
-                        builder: (context) {
-                          bool haveChapter = comic.chapters != null;
-                          var page = history!.page;
-                          var ep = history!.ep;
-                          var group = history!.group;
-                          String text;
-                          if (haveChapter) {
-                            var epName = "E$ep";
-                            String? groupName;
-                            try {
-                              if (group == null) {
-                                epName = comic.chapters!.titles.elementAt(
-                                  math.min(ep - 1, comic.chapters!.length - 1),
-                                );
-                              } else {
-                                groupName = comic.chapters!.groups.elementAt(
-                                  group - 1,
-                                );
-                                epName = comic.chapters!
-                                    .getGroupByIndex(group - 1)
-                                    .values
-                                    .elementAt(ep - 1);
-                              }
-                            } catch (e) {
-                              // ignore
-                            }
-                            text = groupName == null
-                                ? "${"Last Reading".tl}: $epName P$page"
-                                : "${"Last Reading".tl}: $groupName $epName P$page";
-                          } else {
-                            text = "${"Last Reading".tl}: P$page";
-                          }
-                          return Text(
-                            text,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                              color: cs.onSurface,
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            const Divider(),
-          ],
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+          child: Row(
+            children: [for (final item in items) Expanded(child: item)],
+          ),
         ),
       );
     }
@@ -1065,7 +979,6 @@ class _CompactIconTab extends StatelessWidget {
     required this.label,
     required this.accent,
     required this.onTap,
-    this.onLongPress,
     this.active = false,
     this.isLoading = false,
   });
@@ -1074,7 +987,6 @@ class _CompactIconTab extends StatelessWidget {
   final String label;
   final Color accent;
   final VoidCallback onTap;
-  final VoidCallback? onLongPress;
   final bool active;
   final bool isLoading;
 
@@ -1084,7 +996,6 @@ class _CompactIconTab extends StatelessWidget {
     return InkWell(
       borderRadius: BorderRadius.circular(12),
       onTap: isLoading ? null : onTap,
-      onLongPress: onLongPress,
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
         child: Column(

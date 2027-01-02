@@ -439,15 +439,6 @@ Iterable<Widget> _buildExplorePagePart(
             padding: const EdgeInsets.fromLTRB(16, 16, 12, 8),
             child: Row(
               children: [
-                Container(
-                  width: 3.5,
-                  height: 16,
-                  decoration: BoxDecoration(
-                    color: cs.primary,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-                const SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     part.title,
@@ -455,8 +446,8 @@ Iterable<Widget> _buildExplorePagePart(
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 17,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: -0.2,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.3,
                       color: cs.onSurface,
                     ),
                   ),

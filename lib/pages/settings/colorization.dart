@@ -20,6 +20,7 @@ class _ColorizationSettingsState extends State<ColorizationSettings> {
   bool _usingCustom = false;
   String _selectedVariant = ColorizationModelManager.defaultVariantId;
   Map<String, bool> _variantDownloaded = {};
+  int _cacheBytes = 0;
 
   @override
   void initState() {
@@ -33,6 +34,7 @@ class _ColorizationSettingsState extends State<ColorizationSettings> {
     final variant = await ColorizationModelManager.getSelectedVariant();
     final urls = await ColorizationModelManager.getModelUrls();
     final downloaded = await ColorizationModelManager.isModelDownloaded;
+    final cacheBytes = await ColorizationService.instance.getCacheSize();
     final statusMap = <String, bool>{};
     for (final v in ColorizationModelManager.modelVariants) {
       statusMap[v.id] = await ColorizationModelManager.isVariantDownloaded(v.id);
@@ -45,13 +47,9 @@ class _ColorizationSettingsState extends State<ColorizationSettings> {
         _usingCustom = usingCustom;
         _selectedVariant = variant;
         _variantDownloaded = statusMap;
+        _cacheBytes = cacheBytes;
       });
     }
-  }
-
-  String get _selectedVariantLabel {
-    final v = ColorizationModelManager.variantById(_selectedVariant);
-    return v.label;
   }
 
   Future<void> _downloadModel() async {
@@ -254,15 +252,15 @@ class _ColorizationSettingsState extends State<ColorizationSettings> {
 
   @override
   Widget build(BuildContext context) {
+    final cs = context.colorScheme;
+    final cacheMB = (_cacheBytes / (1024 * 1024)).toStringAsFixed(1);
+
     return SmoothCustomScrollView(
       slivers: [
         SliverAppbar(title: Text("Colorization".tl)),
         _SwitchSetting(
           title: "Enable Image Colorization".tl,
-          subtitle:
-              _isModelDownloaded
-                  ? "Model is ready".tl
-                  : "Download model below to enable".tl,
+          subtitle: _isModelDownloaded ? "已就绪" : "请先下载模型",
           settingKey: "enableColorization",
         ).toSliver(),
         _SliderSetting(
@@ -272,303 +270,269 @@ class _ColorizationSettingsState extends State<ColorizationSettings> {
           max: 1.2,
           interval: 0.05,
         ).toSliver(),
-        // 模型管理区域
         SliverToBoxAdapter(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
             child: Text(
-              "Model Management".tl,
+              "模型",
               style: TextStyle(
-                color: context.colorScheme.primary,
-                fontWeight: FontWeight.bold,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: cs.onSurfaceVariant,
               ),
             ),
           ),
         ),
         SliverToBoxAdapter(
-          child: Card(
-            margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Icon(
-                        Icons.auto_awesome_rounded,
-                        size: 18,
-                        color: context.colorScheme.primary,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          '2026 精选离线漫画模型（纯 FP32）',
-                          style: const TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  // 精选两款 2026 模型富卡片选择器（点击内置卡片同步退出自选外部模型覆盖）
-                  for (final v in ColorizationModelManager.modelVariants) ...[
-                    Builder(builder: (context) {
-                      final cs = context.colorScheme;
-                      final selected = !_usingCustom && _selectedVariant == v.id;
-                      final isDl = _variantDownloaded[v.id] == true;
-                      final isMlc = v.id == 'mlc-v6';
-                      return Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(14),
-                          onTap: () async {
-                            if (_isDownloading) return;
-                            if (_usingCustom) {
-                              await ColorizationModelManager
-                                  .clearCustomModelSelection();
-                            }
-                            await ColorizationModelManager.setSelectedVariant(
-                              v.id,
-                            );
-                            await ColorizationService.instance.resetNativeSession();
-                            await ColorizationService.instance.clearCache();
-                            await ColorizationService.instance.checkModelAvailable();
-                            PaintingBinding.instance.imageCache.clear();
-                            PaintingBinding.instance.imageCache.clearLiveImages();
-                            ColorizationService.instance.bumpRevision();
-                            ComicImage.clear();
-                            await _refreshModelStatus();
-                          },
-                          child: AnimatedContainer(
-                            duration: const Duration(milliseconds: 160),
-                            padding: const EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: selected
-                                  ? cs.primaryContainer.withValues(alpha: 0.52)
-                                  : cs.surface,
-                              borderRadius: BorderRadius.circular(14),
-                              border: Border.all(
-                                color: selected
-                                    ? cs.primary
-                                    : cs.outlineVariant.withValues(alpha: 0.45),
-                                width: selected ? 1.4 : 0.7,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            child: Material(
+              color: cs.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(16),
+              clipBehavior: Clip.antiAlias,
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    for (final v in ColorizationModelManager.modelVariants) ...[
+                      Builder(builder: (context) {
+                        final selected = !_usingCustom && _selectedVariant == v.id;
+                        final isDl = _variantDownloaded[v.id] == true;
+                        final isMlc = v.id == 'mlc-v6';
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(12),
+                            onTap: () async {
+                              if (_isDownloading) return;
+                              if (_usingCustom) {
+                                await ColorizationModelManager
+                                    .clearCustomModelSelection();
+                              }
+                              await ColorizationModelManager.setSelectedVariant(
+                                v.id,
+                              );
+                              await ColorizationService.instance.resetNativeSession();
+                              await ColorizationService.instance.clearCache();
+                              await ColorizationService.instance.checkModelAvailable();
+                              ColorizationService.instance.bumpRevision();
+                              ComicImage.clear();
+                              await _refreshModelStatus();
+                            },
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 160),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 11,
                               ),
-                            ),
-                            child: Row(
-                              children: [
-                                Icon(
-                                  selected
-                                      ? Icons.radio_button_checked_rounded
-                                      : Icons.radio_button_off_rounded,
-                                  size: 20,
+                              decoration: BoxDecoration(
+                                color: selected
+                                    ? cs.surfaceContainer
+                                    : Colors.transparent,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
                                   color: selected
-                                      ? cs.primary
-                                      : cs.onSurfaceVariant,
+                                      ? cs.onSurface.withValues(alpha: 0.25)
+                                      : cs.outlineVariant.withValues(alpha: 0.25),
+                                  width: selected ? 1.0 : 0.6,
                                 ),
-                                const SizedBox(width: 10),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Row(
-                                        children: [
-                                          Text(
-                                            isMlc ? 'MLC-v6' : 'ColorUNet-61M',
-                                            style: const TextStyle(
-                                              fontSize: 14.5,
-                                              fontWeight: FontWeight.w700,
-                                            ),
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    selected
+                                        ? Icons.radio_button_checked_rounded
+                                        : Icons.radio_button_off_rounded,
+                                    size: 19,
+                                    color: selected
+                                        ? cs.onSurface
+                                        : cs.onSurfaceVariant,
+                                  ),
+                                  const SizedBox(width: 11),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          isMlc ? 'MLC-v6' : 'ColorUNet',
+                                          style: const TextStyle(
+                                            fontSize: 14.5,
+                                            fontWeight: FontWeight.w700,
                                           ),
-                                          const SizedBox(width: 6),
-                                          Container(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 6,
-                                              vertical: 1.5,
-                                            ),
-                                            decoration: BoxDecoration(
-                                              color: isMlc
-                                                  ? cs.primaryContainer
-                                                  : cs.tertiaryContainer,
-                                              borderRadius:
-                                                  BorderRadius.circular(6),
-                                            ),
-                                            child: Text(
-                                              isMlc ? '主力推荐' : '极速 · 密网点稳',
-                                              style: TextStyle(
-                                                fontSize: 10.5,
-                                                fontWeight: FontWeight.w600,
-                                                color: isMlc
-                                                    ? cs.onPrimaryContainer
-                                                    : cs.onTertiaryContainer,
-                                              ),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                      const SizedBox(height: 3),
-                                      Text(
-                                        isMlc
-                                            ? '182MB · FastViT-SA36，光影与语义理解最强 (~0.7s/页)'
-                                            : '126MB · 纯FP32 0-FP16算子，清透流畅 (~0.5s/页)',
-                                        style: TextStyle(
-                                          fontSize: 11.5,
-                                          color: cs.onSurfaceVariant,
                                         ),
-                                      ),
-                                    ],
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          isMlc
+                                              ? '高画质 · 182 MB'
+                                              : '极速 · 126 MB',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: cs.onSurfaceVariant,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                                   ),
-                                ),
-                                const SizedBox(width: 8),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 3,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: isDl
-                                        ? const Color(0xFF16A34A)
-                                            .withValues(alpha: 0.14)
-                                        : cs.surfaceContainerHighest,
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                  child: Text(
-                                    isDl ? '已下载 ✓' : '未下载',
+                                  Text(
+                                    isDl ? '已下载' : '未下载',
                                     style: TextStyle(
-                                      fontSize: 11,
+                                      fontSize: 12,
                                       fontWeight: FontWeight.w600,
                                       color: isDl
-                                          ? const Color(0xFF16A34A)
+                                          ? cs.primary
                                           : cs.onSurfaceVariant,
                                     ),
                                   ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      );
-                    }),
-                  ],
-                  Text(
-                    _isModelDownloaded
-                        ? "当前模型：$_selectedVariantLabel（已就绪）"
-                        : "Model not downloaded (~@m MB)".tlParams({
-                            'm':
-                                ColorizationModelManager.variantById(_selectedVariant)
-                                    .sizeHintMB
-                                    .toString(),
-                          }),
-                    style: TextStyle(
-                      color: context.colorScheme.onSurfaceVariant,
-                      fontSize: 12,
-                    ),
-                  ),
-                  if (_status.isNotEmpty) ...[
-                    const SizedBox(height: 8),
-                    Text(
-                      _status,
-                      style: TextStyle(
-                        color: context.colorScheme.primary,
-                        fontSize: 12,
-                      ),
-                    ),
-                  ],
-                  if (_isDownloading) ...[
-                    const SizedBox(height: 8),
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(4),
-                      child: LinearProgressIndicator(value: _downloadProgress),
-                    ),
-                  ],
-                  const SizedBox(height: 12),
-                  if (!_usingCustom)
-                    Row(
-                      children: [
-                        if (!_isModelDownloaded)
-                          Expanded(
-                            child: FilledButton.icon(
-                              onPressed:
-                                  _isDownloading ? null : _downloadModel,
-                              icon: _isDownloading
-                                  ? const SizedBox(
-                                      width: 16,
-                                      height: 16,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                      ),
-                                    )
-                                  : const Icon(Icons.download_rounded),
-                              label: Text(
-                                _isDownloading
-                                    ? "Downloading...".tl
-                                    : "Download Model".tl,
+                                ],
                               ),
                             ),
                           ),
-                        if (_isModelDownloaded) ...[
-                          Expanded(
-                            child: OutlinedButton.icon(
-                              onPressed: _deleteModel,
-                              icon: const Icon(Icons.delete_outline_rounded),
-                              label: Text("Delete Model".tl),
+                        );
+                      }),
+                    ],
+                    if (_status.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        _status,
+                        style: TextStyle(color: cs.primary, fontSize: 12),
+                      ),
+                    ],
+                    if (_isDownloading) ...[
+                      const SizedBox(height: 8),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(4),
+                        child: LinearProgressIndicator(value: _downloadProgress),
+                      ),
+                    ],
+                    const SizedBox(height: 6),
+                    if (!_usingCustom)
+                      Row(
+                        children: [
+                          if (!_isModelDownloaded)
+                            Expanded(
+                              child: FilledButton(
+                                onPressed:
+                                    _isDownloading ? null : _downloadModel,
+                                child: Text(
+                                  _isDownloading ? '下载中...' : '下载模型',
+                                ),
+                              ),
                             ),
-                          ),
+                          if (_isModelDownloaded)
+                            Expanded(
+                              child: OutlinedButton(
+                                onPressed: _deleteModel,
+                                child: const Text('删除当前模型'),
+                              ),
+                            ),
                         ],
-                      ],
-                    ),
-                ],
+                      ),
+                  ],
+                ),
               ),
             ),
           ),
         ),
-        // 自选本地模型文件
         SliverToBoxAdapter(
-          child: Card(
-            margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 0),
+            child: Material(
+              color: cs.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(16),
+              clipBehavior: Clip.antiAlias,
+              child: ListTile(
+                title: const Text(
+                  '上色缓存',
+                  style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600),
+                ),
+                subtitle: Text(
+                  '$cacheMB MB',
+                  style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+                ),
+                trailing: TextButton(
+                  onPressed: () async {
+                    await ColorizationService.instance.clearCache();
+                    ColorizationService.instance.bumpRevision();
+                    await _refreshModelStatus();
+                    if (mounted) {
+                      context.showMessage(
+                        message: "Colorization cache cleared".tl,
+                      );
+                    }
+                  },
+                  child: const Text('清理'),
+                ),
+              ),
+            ),
+          ),
+        ),
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 24),
+            child: Material(
+              color: cs.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(16),
+              clipBehavior: Clip.antiAlias,
+              child: ExpansionTile(
+                shape: const Border(),
+                collapsedShape: const Border(),
+                title: const Text(
+                  '高级选项',
+                  style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600),
+                ),
+                subtitle: Text(
+                  _usingCustom
+                      ? (_customModelName ?? '外部模型')
+                      : '本地模型与镜像源',
+                  style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+                ),
+                childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
                 children: [
+                  const Divider(height: 1),
+                  const SizedBox(height: 12),
                   Row(
                     children: [
                       Text(
                         "Custom Model File".tl,
-                        style: const TextStyle(fontWeight: FontWeight.bold),
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13.5,
+                        ),
                       ),
                       const SizedBox(width: 8),
                       Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 1.5,
+                        ),
                         decoration: BoxDecoration(
                           color: Colors.orange.withValues(alpha: 0.15),
-                          borderRadius: BorderRadius.circular(4),
-                          border: Border.all(
-                            color: Colors.orange.withValues(alpha: 0.4),
-                          ),
+                          borderRadius: BorderRadius.circular(6),
                         ),
                         child: Text(
                           "实验性".tl,
                           style: TextStyle(
                             fontSize: 10,
                             color: Colors.orange.shade700,
-                            fontWeight: FontWeight.bold,
+                            fontWeight: FontWeight.w700,
                           ),
                         ),
                       ),
                     ],
                   ),
                   const SizedBox(height: 4),
-                  Text(
-                    _usingCustom
-                        ? "Using: ${_customModelName ?? 'custom model'}".tl
-                        : "Select a local .onnx model to override the built-in one"
-                            .tl,
-                    style: TextStyle(
-                      color: context.colorScheme.onSurfaceVariant,
-                      fontSize: 12,
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      _usingCustom
+                          ? "Using: ${_customModelName ?? 'custom model'}".tl
+                          : "Select a local .onnx model to override the built-in one"
+                              .tl,
+                      style: TextStyle(
+                        color: cs.onSurfaceVariant,
+                        fontSize: 12,
+                      ),
                     ),
                   ),
                   if (!App.isAndroid) ...[
@@ -576,19 +540,16 @@ class _ColorizationSettingsState extends State<ColorizationSettings> {
                     Text(
                       "AI colorization / upscaling currently only runs on Android. On desktop the model file can be imported but inference is skipped."
                           .tl,
-                      style: TextStyle(
-                        color: context.colorScheme.error,
-                        fontSize: 12,
-                      ),
+                      style: TextStyle(color: cs.error, fontSize: 12),
                     ),
                   ],
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 10),
                   Row(
                     children: [
                       Expanded(
-                        child: ElevatedButton.icon(
+                        child: FilledButton.tonalIcon(
                           onPressed: _pickLocalModel,
-                          icon: const Icon(Icons.folder_open),
+                          icon: const Icon(Icons.folder_open_rounded, size: 18),
                           label: Text("Select Model File".tl),
                         ),
                       ),
@@ -597,11 +558,69 @@ class _ColorizationSettingsState extends State<ColorizationSettings> {
                         Expanded(
                           child: OutlinedButton.icon(
                             onPressed: _clearCustomModel,
-                            icon: const Icon(Icons.restore),
+                            icon: const Icon(Icons.restore_rounded, size: 18),
                             label: Text("Use Built-in".tl),
                           ),
                         ),
                       ],
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      "Download Mirrors".tl,
+                      style: TextStyle(
+                        color: cs.primary,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  for (final e in _modelUrls.asMap().entries)
+                    ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: Text(
+                        '${e.key + 1}',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                      title: Text(
+                        e.value,
+                        style: const TextStyle(fontSize: 11.5),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      trailing: IconButton(
+                        icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                        onPressed: () => _removeMirrorUrl(e.key),
+                      ),
+                    ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: _addMirrorUrl,
+                          icon: const Icon(Icons.add_rounded, size: 18),
+                          label: Text("Add Mirror URL".tl),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: () async {
+                            await ColorizationModelManager.resetModelUrls();
+                            await _refreshModelStatus();
+                          },
+                          icon: const Icon(Icons.restart_alt_rounded, size: 18),
+                          label: Text("Reset".tl),
+                        ),
+                      ),
                     ],
                   ),
                 ],
@@ -609,72 +628,12 @@ class _ColorizationSettingsState extends State<ColorizationSettings> {
             ),
           ),
         ),
-        // 镜像 URL 管理
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-            child: Text(
-              "Download Mirrors".tl,
-              style: TextStyle(
-                color: context.colorScheme.primary,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ),
-        ),
-        ..._modelUrls.asMap().entries.map(
-              (e) => _MirrorUrlTile(
-                index: e.key,
-                url: e.value,
-                onDelete: _removeMirrorUrl,
-              ),
-            ),
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: _addMirrorUrl,
-                    icon: const Icon(Icons.add),
-                    label: Text("Add Mirror URL".tl),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: () async {
-                      await ColorizationModelManager.resetModelUrls();
-                      await _refreshModelStatus();
-                    },
-                    icon: const Icon(Icons.restart_alt),
-                    label: Text("Reset".tl),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-        ListTile(
-          title: Text("Clear Colorization Cache".tl),
-          trailing: const Icon(Icons.delete_sweep),
-          onTap: () async {
-            await ColorizationService.instance.clearCache();
-            PaintingBinding.instance.imageCache.clear();
-            PaintingBinding.instance.imageCache.clearLiveImages();
-            ColorizationService.instance.bumpRevision();
-            if (mounted) {
-              context.showMessage(message: "Colorization cache cleared".tl);
-            }
-          },
-        ).toSliver(),
       ],
     );
   }
 }
 
-/// 镜像 URL 列表项
+/// 镜像 URL 列表项（与 anime4k.dart 共用）
 class _MirrorUrlTile extends StatelessWidget {
   final int index;
   final String url;

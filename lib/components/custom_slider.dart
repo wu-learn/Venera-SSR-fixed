@@ -70,7 +70,17 @@ class _SliderDefaultsM3 extends SliderThemeData {
 }
 
 class CustomSlider extends StatefulWidget {
-  const CustomSlider({required this.min, required this.max, required this.value, required this.divisions, required this.onChanged, required this.focusNode, this.reversed = false, super.key});
+  const CustomSlider({
+    required this.min,
+    required this.max,
+    required this.value,
+    required this.divisions,
+    required this.onChanged,
+    this.onChangeEnd,
+    required this.focusNode,
+    this.reversed = false,
+    super.key,
+  });
 
   final double min;
 
@@ -82,6 +92,8 @@ class CustomSlider extends StatefulWidget {
 
   final void Function(double) onChanged;
 
+  final void Function(double)? onChangeEnd;
+
   final FocusNode? focusNode;
 
   final bool reversed;
@@ -92,6 +104,7 @@ class CustomSlider extends StatefulWidget {
 
 class _CustomSliderState extends State<CustomSlider> {
   late double value;
+  bool _dragging = false;
 
   @override
   void initState() {
@@ -102,82 +115,89 @@ class _CustomSliderState extends State<CustomSlider> {
   @override
   void didUpdateWidget(CustomSlider oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.value != oldWidget.value) {
-      setState(() {
-        value = widget.value;
-      });
+    if (!_dragging && widget.value != oldWidget.value) {
+      value = widget.value;
     }
+  }
+
+  double _calcValue(double localDx, double maxWidth) {
+    if (maxWidth <= 0 || widget.divisions <= 0) return widget.min;
+    var dx = localDx.clamp(0.0, maxWidth);
+    if (widget.reversed) {
+      dx = maxWidth - dx;
+    }
+    final gap = maxWidth / widget.divisions;
+    final gapValue = (widget.max - widget.min) / widget.divisions;
+    final raw = (dx / gap).round() * gapValue + widget.min;
+    return raw.clamp(widget.min, widget.max);
   }
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
     final theme = _SliderDefaultsM3(context);
+    final span = widget.max - widget.min;
+    final frac = span > 0 ? ((value - widget.min) / span).clamp(0.0, 1.0) : 0.0;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(24, 12, 24, 12),
-      child: widget.max - widget.min > 0 ? LayoutBuilder(
-        builder: (context, constraints) => MouseRegion(
-          cursor: SystemMouseCursors.click,
-          child: GestureDetector(
-            behavior: HitTestBehavior.translucent,
-            onTapDown: (details){
-              var dx = details.localPosition.dx;
-              if(widget.reversed){
-                dx = constraints.maxWidth - dx;
-              }
-              var gap = constraints.maxWidth / widget.divisions;
-              var gapValue = (widget.max - widget.min)  / widget.divisions;
-              widget.onChanged.call((dx / gap).round() * gapValue + widget.min);
-            },
-            onVerticalDragUpdate: (details){
-              var dx = details.localPosition.dx;
-              if(dx > constraints.maxWidth || dx < 0)  return;
-              if(widget.reversed){
-                dx = constraints.maxWidth - dx;
-              }
-              var gap = constraints.maxWidth / widget.divisions;
-              var gapValue = (widget.max - widget.min)  / widget.divisions;
-              widget.onChanged.call((dx / gap).round() * gapValue + widget.min);
-            },
-            child: SizedBox(
-              height: 24,
-              child: Center(
-                child: SizedBox(
-                  height: 24,
-                  child: Stack(
-                    clipBehavior: Clip.none,
-                    children: [
-                      Positioned.fill(
-                        child: Center(
-                          child: Container(
-                            width: double.infinity,
-                            height: 6,
-                            decoration: BoxDecoration(
-                                color: theme.inactiveTrackColor,
-                                borderRadius: const BorderRadius.all(Radius.circular(10))
-                            ),
-                          ),
-                        ),
-                      ),
-                      if(constraints.maxWidth / widget.divisions > 10)
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      child: span > 0
+          ? LayoutBuilder(
+              builder: (context, constraints) => MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTapDown: (details) {
+                    final next = _calcValue(
+                      details.localPosition.dx,
+                      constraints.maxWidth,
+                    );
+                    setState(() => value = next);
+                    widget.onChanged(next);
+                    widget.onChangeEnd?.call(next);
+                  },
+                  onHorizontalDragStart: (details) {
+                    _dragging = true;
+                    final next = _calcValue(
+                      details.localPosition.dx,
+                      constraints.maxWidth,
+                    );
+                    setState(() => value = next);
+                    widget.onChanged(next);
+                  },
+                  onHorizontalDragUpdate: (details) {
+                    final next = _calcValue(
+                      details.localPosition.dx,
+                      constraints.maxWidth,
+                    );
+                    if (next != value) {
+                      setState(() => value = next);
+                      widget.onChanged(next);
+                    }
+                  },
+                  onHorizontalDragEnd: (_) {
+                    _dragging = false;
+                    widget.onChangeEnd?.call(value);
+                  },
+                  onHorizontalDragCancel: () {
+                    _dragging = false;
+                    widget.onChangeEnd?.call(value);
+                  },
+                  child: SizedBox(
+                    height: 28,
+                    child: Stack(
+                      clipBehavior: Clip.none,
+                      children: [
                         Positioned.fill(
-                          child: Row(
-                            children: (){
-                              var res = <Widget>[];
-                              for(int i = 0; i<widget.divisions-1; i++){
-                                res.add(const Spacer());
-                                res.add(Container(
-                                  width: 4,
-                                  height: 4,
-                                  decoration: BoxDecoration(
-                                    color: colorScheme.surface.withRed(10),
-                                    shape: BoxShape.circle,
-                                  ),
-                                ));
-                              }
-                              res.add(const Spacer());
-                              return res;
-                            }.call(),
+                          child: Center(
+                            child: Container(
+                              width: double.infinity,
+                              height: 4.5,
+                              decoration: BoxDecoration(
+                                color: theme.inactiveTrackColor,
+                                borderRadius: const BorderRadius.all(
+                                  Radius.circular(10),
+                                ),
+                              ),
+                            ),
                           ),
                         ),
                         Positioned(
@@ -187,39 +207,60 @@ class _CustomSliderState extends State<CustomSlider> {
                           right: widget.reversed ? 0 : null,
                           child: Center(
                             child: Container(
-                              width: constraints.maxWidth * ((value - widget.min) / (widget.max - widget.min)),
-                              height: 8,
+                              width: constraints.maxWidth * frac,
+                              height: 5.5,
                               decoration: BoxDecoration(
-                                  color: theme.activeTrackColor,
-                                  borderRadius: const BorderRadius.all(Radius.circular(10))
+                                color: theme.activeTrackColor,
+                                borderRadius: const BorderRadius.all(
+                                  Radius.circular(10),
+                                ),
                               ),
-                            ),
-                          )
-                        ),
-                      Positioned(
-                        top: 0,
-                        bottom: 0,
-                        left: widget.reversed ? null : constraints.maxWidth * ((value - widget.min) / (widget.max - widget.min))-11,
-                        right: !widget.reversed ? null : constraints.maxWidth * ((value - widget.min) / (widget.max - widget.min))-11,
-                        child: Center(
-                          child: Container(
-                            width: 22,
-                            height: 22,
-                            decoration: BoxDecoration(
-                              color: theme.activeTrackColor,
-                              shape: BoxShape.circle,
                             ),
                           ),
                         ),
-                      )
-                    ],
+                        Positioned(
+                          top: 0,
+                          bottom: 0,
+                          left: widget.reversed
+                              ? null
+                              : (constraints.maxWidth * frac - 8)
+                                  .clamp(-2.0, constraints.maxWidth - 14),
+                          right: !widget.reversed
+                              ? null
+                              : (constraints.maxWidth * frac - 8)
+                                  .clamp(-2.0, constraints.maxWidth - 14),
+                          child: Center(
+                            child: AnimatedScale(
+                              scale: _dragging ? 1.18 : 1.0,
+                              duration: const Duration(milliseconds: 120),
+                              curve: Curves.easeOutCubic,
+                              child: Container(
+                                width: 16,
+                                height: 16,
+                                decoration: BoxDecoration(
+                                  color: theme.activeTrackColor,
+                                  shape: BoxShape.circle,
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: (theme.activeTrackColor ??
+                                              Colors.blue)
+                                          .withValues(alpha: 0.35),
+                                      blurRadius: 6,
+                                      spreadRadius: 1,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
-            ),
-          ),
-        ),
-      ) : null,
+            )
+          : null,
     );
   }
 }

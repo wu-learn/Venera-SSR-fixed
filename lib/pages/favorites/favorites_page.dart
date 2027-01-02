@@ -165,22 +165,16 @@ class _FavoritesPageState extends State<FavoritesPage> {
       required VoidCallback onTap,
     }) {
       return Padding(
-        padding: const EdgeInsets.only(right: 8),
+        padding: const EdgeInsets.only(right: 6),
         child: InkWell(
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(999),
           onTap: onTap,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 160),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6.5),
             decoration: BoxDecoration(
-              color: selected ? cs.primaryContainer : cs.surfaceContainerLow,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(
-                color: selected
-                    ? cs.primary.withValues(alpha: 0.4)
-                    : cs.outlineVariant.withValues(alpha: 0.34),
-                width: 0.7,
-              ),
+              color: selected ? cs.onSurface : cs.surfaceContainer,
+              borderRadius: BorderRadius.circular(999),
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
@@ -188,29 +182,29 @@ class _FavoritesPageState extends State<FavoritesPage> {
                 if (leading != null) ...[
                   Icon(
                     leading,
-                    size: 14,
-                    color: selected ? cs.primary : cs.onSurfaceVariant,
+                    size: 13.5,
+                    color: selected ? cs.surface : cs.onSurfaceVariant,
                   ),
-                  const SizedBox(width: 5),
+                  const SizedBox(width: 4),
                 ],
                 Text(
                   label,
                   style: TextStyle(
                     fontSize: 13,
-                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                    color: selected ? cs.onPrimaryContainer : cs.onSurface,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                    color: selected ? cs.surface : cs.onSurface,
                   ),
                 ),
                 if (count != null) ...[
-                  const SizedBox(width: 5),
+                  const SizedBox(width: 4),
                   Text(
                     '$count',
                     style: TextStyle(
                       fontSize: 11,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: FontWeight.w500,
                       color: selected
-                          ? cs.primary
-                          : cs.onSurfaceVariant.withValues(alpha: 0.8),
+                          ? cs.surface.withValues(alpha: 0.72)
+                          : cs.onSurfaceVariant,
                     ),
                   ),
                 ],
