@@ -42,6 +42,7 @@ class ColorizePlugin : MethodChannel.MethodCallHandler {
 
     private class PrioritizedTask(
         val priority: Int, // 0 = 高优（当前屏/实时调色），1 = 低优（后台预上色），-1 = 控制指令
+        val pageIndex: Int, // 1-based 页码，同优先级按页码升序（1→2→3→4），绝不跳页插队
         val seq: Long,
         val isColorize: Boolean,
         val onDrop: (() -> Unit)? = null,
@@ -50,7 +51,10 @@ class ColorizePlugin : MethodChannel.MethodCallHandler {
         val handled = AtomicBoolean(false)
         override fun compareTo(other: PrioritizedTask): Int {
             if (priority != other.priority) return priority.compareTo(other.priority)
-            return if (priority == 0) other.seq.compareTo(seq) else seq.compareTo(other.seq)
+            if (pageIndex > 0 && other.pageIndex > 0 && pageIndex != other.pageIndex) {
+                return pageIndex.compareTo(other.pageIndex)
+            }
+            return seq.compareTo(other.seq)
         }
     }
 
@@ -100,6 +104,7 @@ class ColorizePlugin : MethodChannel.MethodCallHandler {
 
     private fun submitTask(
         priority: Int,
+        pageIndex: Int = 0,
         isColorize: Boolean = false,
         onDrop: (() -> Unit)? = null,
         action: () -> Unit,
@@ -109,11 +114,11 @@ class ColorizePlugin : MethodChannel.MethodCallHandler {
             if (isColorize) {
                 val pending = taskQueue.filter { it.isColorize && !it.handled.get() }
                 if (pending.size >= MAX_QUEUED_COLORIZE_TASKS) {
-                    // 优先淘汰低优预加载任务，其次淘汰最旧的高优滑过任务
+                    // 优先淘汰低优预加载任务，其次淘汰页码最靠后的任务，保证当前阅读页永不被挤掉
                     val victim = pending
                         .filter { it.priority > 0 }
-                        .minByOrNull { it.seq }
-                        ?: if (priority == 0) pending.minByOrNull { it.seq } else null
+                        .maxByOrNull { it.pageIndex }
+                        ?: if (priority == 0) pending.maxByOrNull { it.pageIndex } else null
                     if (victim != null && taskQueue.remove(victim) && victim.handled.compareAndSet(false, true)) {
                         dropped.add(victim)
                     } else if (priority > 0) {
@@ -123,7 +128,7 @@ class ColorizePlugin : MethodChannel.MethodCallHandler {
                     }
                 }
             }
-            taskQueue.put(PrioritizedTask(priority, taskSeq.incrementAndGet(), isColorize, onDrop, action))
+            taskQueue.put(PrioritizedTask(priority, pageIndex, taskSeq.incrementAndGet(), isColorize, onDrop, action))
         }
         for (d in dropped) {
             try {
@@ -295,6 +300,7 @@ class ColorizePlugin : MethodChannel.MethodCallHandler {
         val skipIfColored = call.argument<Boolean>("skipIfColored") ?: true
         val pageKey = call.argument<String>("pageKey")
         val priority = call.argument<Int>("priority") ?: 0
+        val pageIndex = call.argument<Int>("pageIndex") ?: 0
 
         if (imageBytes == null || modelPath == null) {
             result.error("BAD_ARGS", "imageBytes / modelPath 不能为空", null)
@@ -318,6 +324,7 @@ class ColorizePlugin : MethodChannel.MethodCallHandler {
 
         submitTask(
             priority = priority,
+            pageIndex = pageIndex,
             isColorize = true,
             onDrop = { replySuccess(result, null) },
         ) {

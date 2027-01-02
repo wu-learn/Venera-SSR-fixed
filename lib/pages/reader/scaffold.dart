@@ -141,7 +141,8 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
           child: buildEpChangeButton(),
         ),
         AnimatedPositioned(
-          duration: const Duration(milliseconds: 180),
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOutCubic,
           top: _isOpen ? 0 : -(kTopBarHeight + context.padding.top),
           left: 0,
           right: 0,
@@ -149,7 +150,8 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
           child: buildTop(),
         ),
         AnimatedPositioned(
-          duration: const Duration(milliseconds: 180),
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOutCubic,
           bottom: _isOpen
               ? 0
               : -(kBottomBarHeight + MediaQuery.of(context).padding.bottom),
@@ -168,14 +170,15 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
       );
 
     return BlurEffect(
+      blur: 18,
       child: Container(
         padding: EdgeInsets.only(top: context.padding.top),
         decoration: BoxDecoration(
-          color: context.colorScheme.surface.toOpacity(0.92),
+          color: context.colorScheme.surface.toOpacity(0.90),
           border: Border(
             bottom: BorderSide(
-              color: Colors.grey.toOpacity(0.5),
-              width: 0.5,
+              color: context.colorScheme.outlineVariant.withValues(alpha: 0.42),
+              width: 0.6,
             ),
           ),
         ),
@@ -573,14 +576,15 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
     );
 
     return BlurEffect(
+      blur: 18,
       child: Container(
         decoration: BoxDecoration(
-          color: context.colorScheme.surface.toOpacity(0.92),
+          color: context.colorScheme.surface.toOpacity(0.90),
           border: isOpen
               ? Border(
                   top: BorderSide(
-                    color: Colors.grey.toOpacity(0.5),
-                    width: 0.5,
+                    color: context.colorScheme.outlineVariant.withValues(alpha: 0.42),
+                    width: 0.6,
                   ),
                 )
               : null,

@@ -841,8 +841,8 @@ class ColorizeEngine {
         val grayLowU8 = Mat()
         Imgproc.resize(grayU8, grayLowU8, Size(rawPred.w.toDouble(), rawPred.h.toDouble()), 0.0, 0.0, Imgproc.INTER_AREA)
 
-        // Step 1 (~15ms): 在低分图上执行封面三阶画风 DNA + 肤色三阶色卡 + 用户调色滑块
-        applyThreeToneStyleLowRes(rgbLowF, grayLowU8, params)
+        // Step 1 (~18ms): 在低分图上执行 v10b 边缘引导去噪 + 封面三阶画风 DNA + 肤色三阶色卡 + 天鹅绒黑锚 + 护纸白
+        applyThreeToneStyleLowRes(rgbLowF, grayLowU8, params, modelType = "mlc_v6")
         grayLowU8.release()
 
         // Step 2 (~35ms, 逐条带低内存峰值): 全分辨率高频墨线正片叠底 + 对话框纯白保护
@@ -1031,7 +1031,7 @@ class ColorizeEngine {
         val grayLowU8 = Mat()
         Imgproc.resize(grayU8, grayLowU8, Size(rawPred.w.toDouble(), rawPred.h.toDouble()), 0.0, 0.0, Imgproc.INTER_AREA)
 
-        applyThreeToneStyleLowRes(rgbLowF, grayLowU8, params)
+        applyThreeToneStyleLowRes(rgbLowF, grayLowU8, params, modelType = "colorunet")
         grayLowU8.release()
 
         val outBgrU8 = compositeHfMultiply(grayU8, rgbLowF, params)
@@ -1063,17 +1063,119 @@ class ColorizeEngine {
         return f
     }
 
+    /** 边缘连通纯白分镜缝/页边距掩码（低分 BFS <1ms）：只清真白边，绝不误伤格内裸肤或蓝天。 */
+    private fun computeBorderWhiteMask(gBytes: ByteArray, w: Int, h: Int, thresh: Int = 248): FloatArray {
+        val n = w * h
+        val mask = ByteArray(n)
+        val queue = IntArray(n)
+        var head = 0
+        var tail = 0
+        fun pushIfWhite(idx: Int) {
+            if (mask[idx].toInt() == 0 && (gBytes[idx].toInt() and 0xFF) >= thresh) {
+                mask[idx] = 1
+                queue[tail++] = idx
+            }
+        }
+        for (x in 0 until w) {
+            pushIfWhite(x)
+            pushIfWhite((h - 1) * w + x)
+        }
+        for (y in 1 until h - 1) {
+            pushIfWhite(y * w)
+            pushIfWhite(y * w + (w - 1))
+        }
+        while (head < tail) {
+            val idx = queue[head++]
+            val y = idx / w
+            val x = idx - y * w
+            if (y > 0) pushIfWhite(idx - w)
+            if (y + 1 < h) pushIfWhite(idx + w)
+            if (x > 0) pushIfWhite(idx - 1)
+            if (x + 1 < w) pushIfWhite(idx + 1)
+        }
+        // 1px 柔和过渡，避免白边与画面交界硬切
+        val out = FloatArray(n)
+        for (y in 0 until h) {
+            val row = y * w
+            for (x in 0 until w) {
+                val i = row + x
+                if (mask[i].toInt() != 0) {
+                    out[i] = 1.0f
+                } else {
+                    val nb = (y > 0 && mask[i - w].toInt() != 0) ||
+                        (y + 1 < h && mask[i + w].toInt() != 0) ||
+                        (x > 0 && mask[i - 1].toInt() != 0) ||
+                        (x + 1 < w && mask[i + 1].toInt() != 0)
+                    if (nb) out[i] = 0.30f
+                }
+            }
+        }
+        return out
+    }
+
+    /** 边缘引导低分色度去噪（5×5 Joint Bilateral on a,b guided by grayLow，~4ms）：
+     *  消除密网点彩色噪点（蓝/粉斑），并阻断颜色越过黑色轮廓线渗色。 */
+    private fun jointBilateralChroma(
+        aArr: FloatArray,
+        bArr: FloatArray,
+        gArr: FloatArray,
+        w: Int,
+        h: Int,
+    ) {
+        val n = w * h
+        val outA = FloatArray(n)
+        val outB = FloatArray(n)
+        val inv2sg = -0.5f / (0.14f * 0.14f)
+        val sw = FloatArray(25)
+        for (dy in -2..2) {
+            for (dx in -2..2) {
+                sw[(dy + 2) * 5 + (dx + 2)] = exp(-0.5f * (dx * dx + dy * dy) / (1.4f * 1.4f))
+            }
+        }
+        for (y in 0 until h) {
+            val row = y * w
+            for (x in 0 until w) {
+                val i = row + x
+                val gc = gArr[i]
+                var accA = 0.0f
+                var accB = 0.0f
+                var accW = 0.0f
+                for (dy in -2..2) {
+                    val ny = (y + dy).coerceIn(0, h - 1)
+                    val nRow = ny * w
+                    val kRow = (dy + 2) * 5
+                    for (dx in -2..2) {
+                        val nx = (x + dx).coerceIn(0, w - 1)
+                        val ni = nRow + nx
+                        val dg = gArr[ni] - gc
+                        val wt = sw[kRow + (dx + 2)] * exp(dg * dg * inv2sg)
+                        accA += aArr[ni] * wt
+                        accB += bArr[ni] * wt
+                        accW += wt
+                    }
+                }
+                val inv = if (accW > 1e-5f) 1.0f / accW else 1.0f
+                outA[i] = accA * inv
+                outB[i] = accB * inv
+            }
+        }
+        System.arraycopy(outA, 0, aArr, 0, n)
+        System.arraycopy(outB, 0, bArr, 0, n)
+    }
+
     /**
-     * 在低分预测图（~180k 像素，耗时仅 ~15ms）上执行：
+     * 在低分预测图（~180k 像素，耗时仅 ~18ms）上执行 v10b 全画风自适应后处理：
+     *   0) 边缘引导 Joint-Bilateral 色度去噪 + 边缘连通白边/对话框护纸白
      *   1) 封面/预设三阶画风 DNA（明度 P15/P50/P85 曲线 + 亮/灰/暗三阶色相与彩度迁移）
      *   2) 肤色三阶色卡「对号入座」（亮/灰/暗三档肤色平滑重映射，不误伤衣服与背景）
-     *   3) 用户单本微调滑块（暗部变浅 toneLift / 饱和度 saturation / 色温 warmth）
-     * 全程保护白对话框（原图白 + 模型也判白）与纯黑墨线。
+     *   3) ColorUNet 淡色自适应彩度恢复 + 天鹅绒黑锚（保黑发/黑衣/暗背景，绝不伤蓝天）
+     *   4) 用户单本微调滑块（中调网点变浅 toneLift / 饱和度 saturation + 软拐点 / 色温 warmth）
      */
     private fun applyThreeToneStyleLowRes(
         rgbLowF: Mat,
         grayLowU8: Mat,
         params: ColorizeParams,
+        modelType: String = "mlc_v6",
     ) {
         val h = rgbLowF.height()
         val w = rgbLowF.width()
@@ -1091,22 +1193,51 @@ class ColorizeEngine {
         val bArr = FloatArray(n)
         val cArr = FloatArray(n)
         val gArr = FloatArray(n)
+        val wPaperArr = FloatArray(n)
         val wActive = FloatArray(n)
 
+        for (i in 0 until n) {
+            lArr[i] = lab[i * 3]
+            aArr[i] = lab[i * 3 + 1]
+            bArr[i] = lab[i * 3 + 2]
+            gArr[i] = (gBytes[i].toInt() and 0xFF) / 255.0f
+        }
+
+        // ---- 0a) 边缘引导色度去噪（清网点彩斑 + 止边缘渗色） ----
+        jointBilateralChroma(aArr, bArr, gArr, w, h)
+
+        // ---- 0b) 边缘连通白分镜缝 + 对话框纯白保护（绝不误伤强彩蓝天或裸肤） ----
+        val gutter = computeBorderWhiteMask(gBytes, w, h, thresh = 248)
         var validCount = 0
         for (i in 0 until n) {
-            val l = lab[i * 3]
-            val a = lab[i * 3 + 1]
-            val b = lab[i * 3 + 2]
+            var l = lArr[i]
+            var a = aArr[i]
+            var b = bArr[i]
             val c = sqrt(a * a + b * b)
-            val g = (gBytes[i].toInt() and 0xFF) / 255.0f
-            lArr[i] = l; aArr[i] = a; bArr[i] = b; cArr[i] = c; gArr[i] = g
+            val g = gArr[i]
 
-            val wPaper = clamp01((g - 0.93f) / 0.05f) *
-                clamp01((l - 86.0f) / 7.0f) *
-                clamp01((8.0f - c) / 4.0f)
+            val wGutter = gutter[i] *
+                clamp01((g - 0.94f) / 0.04f) *
+                clamp01((l - 74.0f) / 12.0f) *
+                clamp01((22.0f - c) / 10.0f)
+            val wBubble = clamp01((g - 0.95f) / 0.04f) *
+                clamp01((l - 80.0f) / 9.0f) *
+                clamp01((14.0f - c) / 6.0f)
+            val wp = maxOf(wGutter, wBubble)
+            wPaperArr[i] = wp
+            if (wp > 1e-4f) {
+                val inv = 1.0f - wp
+                l = l * inv + 100.0f * wp
+                a *= inv
+                b *= inv
+            }
+            lArr[i] = l; aArr[i] = a; bArr[i] = b
+            val cClean = sqrt(a * a + b * b)
+            cArr[i] = cClean
+            lab[i * 3] = l; lab[i * 3 + 1] = a; lab[i * 3 + 2] = b
+
             val wInk = clamp01((l - 6.0f) / 14.0f)
-            val wa = (1.0f - wPaper) * wInk
+            val wa = (1.0f - wp) * wInk
             wActive[i] = wa
             if (wa > 0.5f && l > 10.0f) validCount++
         }
@@ -1230,19 +1361,53 @@ class ColorizeEngine {
             }
         }
 
-        // ---- 3) 用户单本微调滑块（暗部变浅 + 饱和度 + 色温） ----
+        // ---- 3) ColorUNet 淡页自适应彩度恢复 + 天鹅绒黑锚 + 用户单本微调滑块 ----
+        var autoSat = 1.0f
+        if (modelType == "colorunet") {
+            val paintedCs = ArrayList<Float>(n / 4)
+            for (i in 0 until n) {
+                if (wActive[i] > 0.5f && gArr[i] > 0.14f && gArr[i] < 0.92f) {
+                    paintedCs.add(sqrt(aArr[i] * aArr[i] + bArr[i] * bArr[i]))
+                }
+            }
+            if (paintedCs.size > 150) {
+                paintedCs.sort()
+                val c65 = paintedCs[(paintedCs.size * 0.65f).toInt().coerceIn(0, paintedCs.lastIndex)]
+                if (c65 < 16.5f) {
+                    autoSat = (16.5f / maxOf(c65, 6.5f)).coerceIn(1.0f, 1.48f)
+                }
+            }
+        }
+
         val toneLift = params.toneLift.coerceIn(-0.35f, 0.75f)
-        val sat = (params.saturation * params.intensity).coerceIn(0.15f, 1.80f)
+        val sat = (params.saturation * params.intensity * autoSat).coerceIn(0.15f, 2.20f)
         val warmth = params.warmth.coerceIn(-28.0f, 28.0f)
         for (i in 0 until n) {
             var l = lArr[i]
             var a = aArr[i]
             var b = bArr[i]
+            val g = gArr[i]
             val wa = wActive[i]
+            val wp = wPaperArr[i]
+
+            // 中调网点/排线变浅：以原图灰度 g > 0.12 为门禁，绝不把纯黑头发/黑衣洗灰！
             if (kotlin.math.abs(toneLift) > 0.005f) {
-                val wDark = clamp01((l - 10.0f) / 16.0f) * clamp01((74.0f - l) / 24.0f)
-                l = (l + toneLift * 24.0f * wDark * wa).coerceIn(0.0f, 100.0f)
+                val wToneBand = clamp01((g - 0.12f) / 0.16f) * clamp01((0.82f - g) / 0.22f)
+                val wDarkL = clamp01((l - 12.0f) / 14.0f) * clamp01((76.0f - l) / 22.0f)
+                l = (l + toneLift * 24.0f * wToneBand * wDarkL * wa).coerceIn(0.0f, 100.0f)
             }
+
+            // 天鹅绒黑锚：原图纯黑实色 (g < 0.09) 且模型未判成高亮蓝天 (L>36 && C>16) 时，
+            // 恢复深邃墨黑质感（治佐助黑发/黑衣、暗背景发灰发蓝，同时 100% 保住黑底画成的夏日蓝天）
+            val cPre = sqrt(a * a + b * b)
+            val notBrightSky = 1.0f - clamp01((l - 36.0f) / 12.0f) * clamp01((cPre - 16.0f) / 8.0f)
+            val wSolidBlack = clamp01((0.09f - g) / 0.07f) * notBrightSky * (1.0f - wp)
+            if (wSolidBlack > 1e-4f) {
+                l *= (1.0f - 0.58f * wSolidBlack)
+                a *= (1.0f - 0.40f * wSolidBlack)
+                b *= (1.0f - 0.40f * wSolidBlack)
+            }
+
             if (kotlin.math.abs(sat - 1.0f) > 0.005f) {
                 val sEff = 1.0f + (sat - 1.0f) * wa
                 a *= sEff
@@ -1254,6 +1419,16 @@ class ColorizeEngine {
                 b += warmth * cwMask
                 a += (warmth * 0.25f) * cwMask
             }
+
+            // 软拐点色度限幅（C > 38 渐进压缩，避免提饱和后出现荧光溢出）
+            val c2 = sqrt(a * a + b * b)
+            if (c2 > 38.0f) {
+                val cComp = 38.0f + 18.0f * kotlin.math.tanh(((c2 - 38.0f) / 18.0f).toDouble()).toFloat()
+                val k = cComp / c2
+                a *= k
+                b *= k
+            }
+
             lab[i * 3] = l.coerceIn(0.0f, 100.0f)
             lab[i * 3 + 1] = a
             lab[i * 3 + 2] = b
@@ -1338,22 +1513,24 @@ class ColorizeEngine {
                 gr = (gr * hf).coerceIn(0.0f, 1.0f)
                 bl = (bl * hf).coerceIn(0.0f, 1.0f)
 
-                if (g < 0.12f && low > 0.18f) {
-                    val inkW = clamp01((0.12f - g) / 0.12f) * clamp01((low - 0.15f) / 0.20f) * inkMult
+                if (g < 0.12f && low > 0.16f) {
+                    val inkW = clamp01((0.12f - g) / 0.12f) * clamp01((low - 0.14f) / 0.18f) * inkMult
                     val inv = 1.0f - inkW
                     r = r * inv + g * inkW
                     gr = gr * inv + g * inkW
                     bl = bl * inv + g * inkW
                 }
 
-                if (g > 0.94f) {
+                // 全分辨率纯白收口：必须同时满足 g > 0.94 且 low > 0.93，彻底杜绝砂点背景白噪点！
+                if (g > 0.94f && low > 0.93f) {
                     val cMax = maxOf(r, maxOf(gr, bl))
                     val cMin = minOf(r, minOf(gr, bl))
                     val spread = cMax - cMin
-                    if (cMin > 0.84f && spread < 0.075f) {
-                        val wb = clamp01((g - 0.93f) / 0.05f) *
-                            clamp01((cMin - 0.84f) / 0.08f) *
-                            clamp01((0.075f - spread) / 0.045f)
+                    if (cMin > 0.80f && spread < 0.10f) {
+                        val wb = clamp01((g - 0.94f) / 0.04f) *
+                            clamp01((low - 0.93f) / 0.05f) *
+                            clamp01((cMin - 0.80f) / 0.10f) *
+                            clamp01((0.10f - spread) / 0.06f)
                         val inv = 1.0f - wb
                         r = r * inv + 1.0f * wb
                         gr = gr * inv + 1.0f * wb

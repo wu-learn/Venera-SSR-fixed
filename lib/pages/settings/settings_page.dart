@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as path;
@@ -17,7 +16,6 @@ import 'package:venera/foundation/favorites.dart';
 import 'package:venera/foundation/js_engine.dart';
 import 'package:venera/foundation/local.dart';
 import 'package:venera/foundation/log.dart';
-import 'package:venera/network/app_dio.dart';
 import 'package:venera/utils/data.dart';
 import 'package:venera/utils/data_sync.dart';
 import 'package:venera/utils/io.dart';
@@ -28,7 +26,6 @@ import 'package:venera/utils/anime4k/anime4k_v4_service.dart';
 import 'package:venera/utils/colorization/colorization_processor.dart';
 import 'package:venera/utils/colorization/colorization_service.dart';
 import 'package:venera/pages/reader/reader.dart';
-import 'package:yaml/yaml.dart';
 
 part 'reader.dart';
 part 'explore_settings.dart';
@@ -157,8 +154,22 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  final iconAccents = const <Color>[
+    Color(0xFF0EA5E9), // Explore
+    Color(0xFF6366F1), // Reading
+    Color(0xFFEC4899), // Appearance
+    Color(0xFFF59E0B), // Local Favorites
+    Color(0xFF14B8A6), // APP
+    Color(0xFF3B82F6), // Network
+    Color(0xFF64748B), // About
+    Color(0xFF8B5CF6), // Anime4K
+    Color(0xFFF43F5E), // Colorization
+    Color(0xFF78716C), // Debug
+  ];
+
   Widget buildLeft() {
     return Material(
+      color: colors.surface,
       child: Column(
         children: [
           SizedBox(
@@ -167,28 +178,25 @@ class _SettingsPageState extends State<SettingsPage> {
           SizedBox(
             height: 56,
             child: Row(children: [
-              const SizedBox(
-                width: 8,
-              ),
+              const SizedBox(width: 8),
               Tooltip(
                 message: "Back",
                 child: IconButton(
-                  icon: const Icon(Icons.arrow_back),
+                  icon: const Icon(Icons.arrow_back_rounded),
                   onPressed: context.pop,
                 ),
               ),
-              const SizedBox(
-                width: 24,
-              ),
+              const SizedBox(width: 12),
               Text(
                 "Settings".tl,
-                style: ts.s20,
+                style: const TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w700,
+                ),
               )
             ]),
           ),
-          const SizedBox(
-            height: 4,
-          ),
+          const SizedBox(height: 4),
           Expanded(
             child: buildCategories(),
           )
@@ -200,39 +208,59 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget buildCategories() {
     Widget buildItem(String name, int id) {
       final bool selected = id == currentPage;
+      final accent = iconAccents[id % iconAccents.length];
 
       Widget content = AnimatedContainer(
         key: ValueKey(id),
-        duration: const Duration(milliseconds: 200),
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOutCubic,
         width: double.infinity,
-        height: 46,
-        padding: const EdgeInsets.fromLTRB(12, 0, 12, 0),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
         decoration: BoxDecoration(
-          color: selected ? colors.primaryContainer.toOpacity(0.36) : null,
-          border: Border(
-            left: BorderSide(
-              color: selected ? colors.primary : Colors.transparent,
-              width: 2,
-            ),
+          color: selected
+              ? colors.primaryContainer.withValues(alpha: 0.72)
+              : colors.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: selected
+                ? colors.primary.withValues(alpha: 0.35)
+                : colors.outlineVariant.withValues(alpha: 0.35),
+            width: 0.6,
           ),
         ),
         child: Row(children: [
-          Icon(icons[id]),
-          const SizedBox(width: 16),
-          Text(
-            name,
-            style: ts.s16,
+          Container(
+            width: 34,
+            height: 34,
+            decoration: BoxDecoration(
+              color: accent.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Icon(icons[id], size: 19, color: accent),
           ),
-          const Spacer(),
-          if (selected) const Icon(Icons.arrow_right)
+          const SizedBox(width: 14),
+          Expanded(
+            child: Text(
+              name,
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                color: selected ? colors.onPrimaryContainer : colors.onSurface,
+              ),
+            ),
+          ),
+          Icon(
+            Icons.chevron_right_rounded,
+            size: 20,
+            color: selected ? colors.primary : colors.onSurfaceVariant,
+          ),
         ]),
       );
 
       return Padding(
-        padding: enableTwoViews
-            ? const EdgeInsets.fromLTRB(8, 0, 8, 0)
-            : EdgeInsets.zero,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
         child: InkWell(
+          borderRadius: BorderRadius.circular(14),
           onTap: () {
             if (enableTwoViews) {
               setState(() => currentPage = id);
@@ -241,12 +269,12 @@ class _SettingsPageState extends State<SettingsPage> {
             }
           },
           child: content,
-        ).paddingVertical(4),
+        ),
       );
     }
 
     return ListView.builder(
-      padding: EdgeInsets.zero,
+      padding: EdgeInsets.only(bottom: MediaQuery.of(context).padding.bottom + 16),
       itemCount: categories.length,
       itemBuilder: (context, index) => buildItem(categories[index].tl, index),
     );

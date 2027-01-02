@@ -98,7 +98,7 @@ class SliverGridDelegateWithComics extends SliverGridDelegate {
   SliverGridLayout getDetailedModeLayout(
       SliverConstraints constraints, double scale) {
     const minCrossAxisExtent = 360;
-    final itemHeight = 152 * scale;
+    final itemHeight = 160 * scale;
     final width = constraints.crossAxisExtent;
     var crossItems = width ~/ minCrossAxisExtent;
     crossItems = math.max(1, crossItems);
@@ -114,7 +114,7 @@ class SliverGridDelegateWithComics extends SliverGridDelegate {
   SliverGridLayout getBriefModeLayout(
       SliverConstraints constraints, double scale) {
     final maxCrossAxisExtent = 192.0 * scale;
-    const childAspectRatio = 0.64;
+    const childAspectRatio = 0.59;
     const crossAxisSpacing = 0.0;
     int crossAxisCount =
         (constraints.crossAxisExtent / (maxCrossAxisExtent + crossAxisSpacing))

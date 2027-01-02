@@ -90,13 +90,13 @@ class NaviPaneState extends State<NaviPane>
     _naviItemTapListeners.remove(listener);
   }
 
-  static const _kBottomBarHeight = 58.0;
+  static const _kBottomBarHeight = 64.0;
 
   static const _kFoldedSideBarWidth = 72.0;
 
-  static const _kSideBarWidth = 224.0;
+  static const _kSideBarWidth = 228.0;
 
-  static const _kTopBarHeight = 48.0;
+  static const _kTopBarHeight = 54.0;
 
   double get bottomBarHeight =>
       _kBottomBarHeight + MediaQuery.of(context).padding.bottom;
@@ -250,24 +250,52 @@ class NaviPaneState extends State<NaviPane>
   }
 
   Widget buildTop() {
+    final cs = Theme.of(context).colorScheme;
     return Material(
+      color: cs.surface,
       child: Container(
-        padding: const EdgeInsets.only(left: 16, right: 16),
+        padding: const EdgeInsets.only(left: 18, right: 12),
         height: _kTopBarHeight,
         width: double.infinity,
         child: Row(
           children: [
             Text(
               widget.paneItems[currentPage].label,
-              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+              style: TextStyle(
+                fontSize: 21,
+                fontWeight: FontWeight.w700,
+                letterSpacing: -0.2,
+                color: cs.onSurface,
+              ),
             ),
             const Spacer(),
             for (var action in widget.paneActions)
-              Tooltip(
-                message: action.label,
-                child: IconButton(
-                  icon: Icon(action.icon),
-                  onPressed: action.onTap,
+              Padding(
+                padding: const EdgeInsets.only(left: 6),
+                child: Tooltip(
+                  message: action.label,
+                  child: Material(
+                    color: cs.surfaceContainerLow,
+                    shape: CircleBorder(
+                      side: BorderSide(
+                        color: cs.outlineVariant.withValues(alpha: 0.42),
+                        width: 0.6,
+                      ),
+                    ),
+                    child: InkWell(
+                      customBorder: const CircleBorder(),
+                      onTap: action.onTap,
+                      child: SizedBox(
+                        width: 38,
+                        height: 38,
+                        child: Icon(
+                          action.icon,
+                          size: 20,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
               ),
           ],
@@ -277,32 +305,38 @@ class NaviPaneState extends State<NaviPane>
   }
 
   Widget buildBottom() {
-    return Material(
-      textStyle: Theme.of(context).textTheme.labelSmall,
-      elevation: 0,
-      child: Container(
-        height: _kBottomBarHeight,
-        decoration: BoxDecoration(
-          border: Border(
-            top: BorderSide(
-              color: Theme.of(context).colorScheme.outlineVariant,
-              width: 1,
+    final cs = Theme.of(context).colorScheme;
+    return BlurEffect(
+      blur: 18,
+      child: Material(
+        color: cs.surface.withValues(alpha: 0.90),
+        textStyle: Theme.of(context).textTheme.labelSmall,
+        elevation: 0,
+        child: Container(
+          height: _kBottomBarHeight,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          decoration: BoxDecoration(
+            border: Border(
+              top: BorderSide(
+                color: cs.outlineVariant.withValues(alpha: 0.42),
+                width: 0.6,
+              ),
             ),
           ),
-        ),
-        child: Row(
-          children: List<Widget>.generate(widget.paneItems.length, (index) {
-            return Expanded(
-              child: _SingleBottomNaviWidget(
-                enabled: currentPage == index,
-                entry: widget.paneItems[index],
-                onTap: () {
-                  updatePage(index);
-                },
-                key: ValueKey(index),
-              ),
-            );
-          }),
+          child: Row(
+            children: List<Widget>.generate(widget.paneItems.length, (index) {
+              return Expanded(
+                child: _SingleBottomNaviWidget(
+                  enabled: currentPage == index,
+                  entry: widget.paneItems[index],
+                  onTap: () {
+                    updatePage(index);
+                  },
+                  key: ValueKey(index),
+                ),
+              );
+            }),
+          ),
         ),
       ),
     );
@@ -310,8 +344,10 @@ class NaviPaneState extends State<NaviPane>
 
   Widget buildLeft() {
     final value = controller.value;
+    final cs = Theme.of(context).colorScheme;
     const paddingHorizontal = 12.0;
     return Material(
+      color: cs.surfaceContainerLowest,
       child: Container(
         width:
             _kFoldedSideBarWidth +
@@ -321,8 +357,8 @@ class NaviPaneState extends State<NaviPane>
         decoration: BoxDecoration(
           border: Border(
             right: BorderSide(
-              color: Theme.of(context).colorScheme.outlineVariant,
-              width: 1.0,
+              color: cs.outlineVariant.withValues(alpha: 0.42),
+              width: 0.6,
             ),
           ),
         ),
@@ -379,21 +415,40 @@ class _SideNaviWidget extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    final icon = Icon(enabled ? entry.activeIcon : entry.icon);
+    final icon = Icon(
+      enabled ? entry.activeIcon : entry.icon,
+      size: 21,
+      color: enabled ? colorScheme.primary : colorScheme.onSurfaceVariant,
+    );
     return InkWell(
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(14),
       onTap: onTap,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOutCubic,
         padding: const EdgeInsets.symmetric(horizontal: 12),
-        height: 38,
+        height: 42,
         decoration: BoxDecoration(
-          color: enabled ? colorScheme.primaryContainer : null,
-          borderRadius: BorderRadius.circular(12),
+          color: enabled
+              ? colorScheme.primaryContainer.withValues(alpha: 0.85)
+              : null,
+          borderRadius: BorderRadius.circular(14),
         ),
         child: showTitle
             ? Row(
-                children: [icon, const SizedBox(width: 12), Text(entry.label)],
+                children: [
+                  icon,
+                  const SizedBox(width: 12),
+                  Text(
+                    entry.label,
+                    style: TextStyle(
+                      fontWeight: enabled ? FontWeight.w600 : FontWeight.w500,
+                      color: enabled
+                          ? colorScheme.onPrimaryContainer
+                          : colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
               )
             : Align(alignment: Alignment.centerLeft, child: icon),
       ),
@@ -505,33 +560,59 @@ class _SingleBottomNaviWidgetState extends State<_SingleBottomNaviWidget>
   }
 
   Widget buildContent() {
-    final value = controller.value;
+    final value = Curves.easeOutCubic.transform(controller.value);
     final colorScheme = Theme.of(context).colorScheme;
+    final activeColor = Color.lerp(
+      colorScheme.onSurfaceVariant,
+      colorScheme.primary,
+      value,
+    )!;
     final icon = Icon(
       widget.enabled ? widget.entry.activeIcon : widget.entry.icon,
+      size: 22,
+      color: activeColor,
     );
-    return Center(
-      child: Container(
-        width: 64,
-        height: 28,
-        decoration: BoxDecoration(
-          borderRadius: const BorderRadius.all(Radius.circular(32)),
-          color: isHovering ? colorScheme.surfaceContainer : Colors.transparent,
-        ),
-        child: Center(
-          child: Container(
-            width: 32 + value * 32,
-            height: 28,
-            decoration: BoxDecoration(
-              borderRadius: const BorderRadius.all(Radius.circular(32)),
-              color: value != 0
-                  ? colorScheme.secondaryContainer
-                  : Colors.transparent,
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        Container(
+          width: 58,
+          height: 30,
+          decoration: BoxDecoration(
+            borderRadius: const BorderRadius.all(Radius.circular(16)),
+            color: isHovering
+                ? colorScheme.surfaceContainerHigh
+                : Colors.transparent,
+          ),
+          child: Center(
+            child: Container(
+              width: 30 + value * 28,
+              height: 30,
+              decoration: BoxDecoration(
+                borderRadius: const BorderRadius.all(Radius.circular(16)),
+                color: value > 0.01
+                    ? colorScheme.primaryContainer.withValues(
+                        alpha: (value * 0.85).clamp(0.0, 1.0),
+                      )
+                    : Colors.transparent,
+              ),
+              child: Center(child: icon),
             ),
-            child: Center(child: icon),
           ),
         ),
-      ),
+        const SizedBox(height: 3),
+        Text(
+          widget.entry.label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 11,
+            fontWeight: widget.enabled ? FontWeight.w700 : FontWeight.w500,
+            color: activeColor,
+            height: 1.1,
+          ),
+        ),
+      ],
     );
   }
 }

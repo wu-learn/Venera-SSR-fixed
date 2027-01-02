@@ -183,11 +183,21 @@ class _ColorizationTuningSheetState extends State<_ColorizationTuningSheet> {
     return Container(
       constraints: BoxConstraints(maxHeight: maxH),
       decoration: BoxDecoration(
-        color: cs.surface.withValues(alpha: 0.94),
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+        color: cs.surface.withValues(alpha: 0.96),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
         border: Border(
-          top: BorderSide(color: cs.outlineVariant.withValues(alpha: 0.4)),
+          top: BorderSide(
+            color: cs.outlineVariant.withValues(alpha: 0.45),
+            width: 0.7,
+          ),
         ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.16),
+            blurRadius: 20,
+            offset: const Offset(0, -4),
+          ),
+        ],
       ),
       child: SafeArea(
         top: false,

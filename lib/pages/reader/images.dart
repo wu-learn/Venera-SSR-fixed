@@ -215,6 +215,10 @@ class _GalleryModeState extends State<_GalleryMode>
     reader = context.reader;
     controller = PageController(initialPage: reader.page);
     reader._imageViewController = this;
+    ColorizationService.instance.updateReadingPosition(
+      '${reader.cid}@${reader.eid}',
+      reader.page,
+    );
     ColorizationService.instance.revisionNotifier.addListener(_onColorRevisionChanged);
     Future.microtask(() {
       context.readerScaffold.setFloatingButton(0);
@@ -284,12 +288,15 @@ class _GalleryModeState extends State<_GalleryMode>
       }
       _preColorizeTimer?.cancel();
       final nextPage = startPage + 1;
+      final nextPage2 = startPage + 2;
       if (nextPage <= totalPages && !isChapterCommentsPage(nextPage)) {
-        _preColorizeTimer = Timer(const Duration(milliseconds: 350), () {
+        _preColorizeTimer = Timer(const Duration(milliseconds: 220), () {
           if (!mounted) return;
-          final (startIndex, endIndex) = getPageImagesRange(nextPage);
-          if (startIndex < endIndex) {
-            _preColorizeImage(startIndex + 1, context);
+          final (s1, e1) = getPageImagesRange(nextPage);
+          if (s1 < e1) _preColorizeImage(s1 + 1, context);
+          if (nextPage2 <= totalPages && !isChapterCommentsPage(nextPage2)) {
+            final (s2, e2) = getPageImagesRange(nextPage2);
+            if (s2 < e2) _preColorizeImage(s2 + 1, context);
           }
         });
       }
@@ -429,6 +436,10 @@ class _GalleryModeState extends State<_GalleryMode>
             }
           } else {
             reader.setPage(i);
+            ColorizationService.instance.updateReadingPosition(
+              '${reader.cid}@${reader.eid}',
+              i,
+            );
             context.readerScaffold.update();
             // Auto close toolbar when entering chapter comments page
             if (isChapterCommentsPage(i) && context.readerScaffold.isOpen) {
@@ -752,6 +763,10 @@ class _ContinuousModeState extends State<_ContinuousMode>
   void initState() {
     reader = context.reader;
     reader._imageViewController = this;
+    ColorizationService.instance.updateReadingPosition(
+      '${reader.cid}@${reader.eid}',
+      reader.page,
+    );
     ColorizationService.instance.revisionNotifier.addListener(_onColorRevisionChanged);
     itemPositionsListener.itemPositions.addListener(onPositionChanged);
     cached = List.filled(reader.maxPage + 2, false);
@@ -776,12 +791,22 @@ class _ContinuousModeState extends State<_ContinuousMode>
     if (itemPositionsListener.itemPositions.value.isEmpty) {
       return;
     }
-    var page = itemPositionsListener.itemPositions.value.first.index;
-    page = page.clamp(1, reader.maxPage);
+    // 连续滚动模式取视口中页码最小的可见页作为顺序上色锚点，确保 1→2→3→4 严格依次上色
+    var minVisible = reader.maxPage;
+    for (final pos in itemPositionsListener.itemPositions.value) {
+      if (pos.index >= 1 && pos.index <= reader.maxPage && pos.index < minVisible) {
+        minVisible = pos.index;
+      }
+    }
+    var page = minVisible.clamp(1, reader.maxPage);
     if (page != reader.page) {
       reader.setPage(page);
       context.readerScaffold.update();
     }
+    ColorizationService.instance.updateReadingPosition(
+      '${reader.cid}@${reader.eid}',
+      page,
+    );
     cacheImages(page);
   }
 
@@ -859,13 +884,16 @@ class _ContinuousModeState extends State<_ContinuousMode>
       }
     }
     if (colorizeOn) {
-      // 防抖 350ms：快速下拉大量图片时绝不疯狂堆积后台 AI 任务，停稳后再预上色下 1 页
+      // 防抖 220ms：停稳后严格按顺序预上色下 1~2 页（不降速、不跳页、不堆积）
       _preColorizeTimer?.cancel();
-      final nextPage = current + 1;
-      if (nextPage <= reader.maxPage) {
-        _preColorizeTimer = Timer(const Duration(milliseconds: 350), () {
-          if (mounted) {
-            _preColorizeImage(nextPage, context);
+      final next1 = current + 1;
+      final next2 = current + 2;
+      if (next1 <= reader.maxPage) {
+        _preColorizeTimer = Timer(const Duration(milliseconds: 220), () {
+          if (!mounted) return;
+          _preColorizeImage(next1, context);
+          if (next2 <= reader.maxPage) {
+            _preColorizeImage(next2, context);
           }
         });
       }
@@ -1294,7 +1322,7 @@ ImageProvider _createImageProviderFromKey(
     reader.type.comicSource?.key,
     reader.cid,
     reader.eid,
-    reader.page,
+    page,
     colorRevision: ColorizationService.instance.revision,
   );
 }
@@ -1350,6 +1378,7 @@ void _preColorizeImage(int page, BuildContext context) {
     sourceKey: reader.type.comicSource?.key ?? sk,
     cid: cid,
     eid: reader.eid,
+    pageIndex: page,
   ));
 }
 

@@ -1,4 +1,4 @@
-import 'dart:async' show Future;
+import 'dart:async' show Future, scheduleMicrotask;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_qjs/flutter_qjs.dart';
@@ -226,15 +226,25 @@ class ReaderImageProvider
         }
         checkStop();
         try {
+          var wasDropped = false;
           final result = await ColorizationService.instance.processImage(
             imageBytes: bytes,
             cacheKey: baseCacheKey,
             params: params,
             palette: palette,
             priority: 0,
+            pageIndex: page,
+            readingKey: '$cid@$eid',
+            onDropped: () => wasDropped = true,
           );
           if (result != null) {
             bytes = result;
+          } else if (wasDropped) {
+            // 若因快滑超队列被淘汰，立刻从 Flutter ImageCache 驱逐，
+            // 防止该页被永久缓存成黑白原图，滑回或停稳时可自动重新按顺序上色！
+            scheduleMicrotask(() {
+              PaintingBinding.instance.imageCache.evict(this);
+            });
           }
         } catch (e, s) {
           Log.error('ReaderImage', 'Colorization processing error: $e', s);

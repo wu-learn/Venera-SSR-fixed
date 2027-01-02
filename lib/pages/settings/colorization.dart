@@ -287,61 +287,174 @@ class _ColorizationSettingsState extends State<ColorizationSettings> {
         ),
         SliverToBoxAdapter(
           child: Card(
-            margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
             child: Padding(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.all(14),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
                     children: [
+                      Icon(
+                        Icons.auto_awesome_rounded,
+                        size: 18,
+                        color: context.colorScheme.primary,
+                      ),
+                      const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          _selectedVariantLabel,
-                          style: const TextStyle(fontWeight: FontWeight.bold),
+                          '2026 精选离线漫画模型（纯 FP32）',
+                          style: const TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 8),
-                  // 模型变体选择器（仅保留实测验证的 2 款 2026 纯 FP32 漫画模型；点击内置变体时同步退出自选模型覆盖）
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children:
-                        ColorizationModelManager.modelVariants.map((v) {
-                          final selected = !_usingCustom && _selectedVariant == v.id;
-                          final isDl = _variantDownloaded[v.id] == true;
-                          return ChoiceChip(
-                            label: Text('${v.label.tl}${isDl ? ' ✓' : ''}'),
-                            selected: selected,
-                            onSelected: (_) async {
-                              if (_isDownloading) return;
-                              // 关键修复：切换内置变体时必须退出自选外部模型覆盖，
-                              // 否则 custom_model.onnx 会永久劫持推理且隐藏下载按钮！
-                              if (_usingCustom) {
-                                await ColorizationModelManager
-                                    .clearCustomModelSelection();
-                              }
-                              await ColorizationModelManager.setSelectedVariant(
-                                v.id,
-                              );
-                              await ColorizationService.instance.resetNativeSession();
-                              await ColorizationService.instance.clearCache();
-                              await ColorizationService.instance.checkModelAvailable();
-                              PaintingBinding.instance.imageCache.clear();
-                              PaintingBinding.instance.imageCache.clearLiveImages();
-                              ColorizationService.instance.bumpRevision();
-                              ComicImage.clear();
-                              await _refreshModelStatus();
-                            },
-                          );
-                        }).toList(),
-                  ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 10),
+                  // 精选两款 2026 模型富卡片选择器（点击内置卡片同步退出自选外部模型覆盖）
+                  for (final v in ColorizationModelManager.modelVariants) ...[
+                    Builder(builder: (context) {
+                      final cs = context.colorScheme;
+                      final selected = !_usingCustom && _selectedVariant == v.id;
+                      final isDl = _variantDownloaded[v.id] == true;
+                      final isMlc = v.id == 'mlc-v6';
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(14),
+                          onTap: () async {
+                            if (_isDownloading) return;
+                            if (_usingCustom) {
+                              await ColorizationModelManager
+                                  .clearCustomModelSelection();
+                            }
+                            await ColorizationModelManager.setSelectedVariant(
+                              v.id,
+                            );
+                            await ColorizationService.instance.resetNativeSession();
+                            await ColorizationService.instance.clearCache();
+                            await ColorizationService.instance.checkModelAvailable();
+                            PaintingBinding.instance.imageCache.clear();
+                            PaintingBinding.instance.imageCache.clearLiveImages();
+                            ColorizationService.instance.bumpRevision();
+                            ComicImage.clear();
+                            await _refreshModelStatus();
+                          },
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 160),
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: selected
+                                  ? cs.primaryContainer.withValues(alpha: 0.52)
+                                  : cs.surface,
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                color: selected
+                                    ? cs.primary
+                                    : cs.outlineVariant.withValues(alpha: 0.45),
+                                width: selected ? 1.4 : 0.7,
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  selected
+                                      ? Icons.radio_button_checked_rounded
+                                      : Icons.radio_button_off_rounded,
+                                  size: 20,
+                                  color: selected
+                                      ? cs.primary
+                                      : cs.onSurfaceVariant,
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          Text(
+                                            isMlc ? 'MLC-v6' : 'ColorUNet-61M',
+                                            style: const TextStyle(
+                                              fontSize: 14.5,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 6),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 6,
+                                              vertical: 1.5,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: isMlc
+                                                  ? cs.primaryContainer
+                                                  : cs.tertiaryContainer,
+                                              borderRadius:
+                                                  BorderRadius.circular(6),
+                                            ),
+                                            child: Text(
+                                              isMlc ? '主力推荐' : '极速 · 密网点稳',
+                                              style: TextStyle(
+                                                fontSize: 10.5,
+                                                fontWeight: FontWeight.w600,
+                                                color: isMlc
+                                                    ? cs.onPrimaryContainer
+                                                    : cs.onTertiaryContainer,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 3),
+                                      Text(
+                                        isMlc
+                                            ? '182MB · FastViT-SA36，光影与语义理解最强 (~0.7s/页)'
+                                            : '126MB · 纯FP32 0-FP16算子，清透流畅 (~0.5s/页)',
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          color: cs.onSurfaceVariant,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: isDl
+                                        ? const Color(0xFF16A34A)
+                                            .withValues(alpha: 0.14)
+                                        : cs.surfaceContainerHighest,
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Text(
+                                    isDl ? '已下载 ✓' : '未下载',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w600,
+                                      color: isDl
+                                          ? const Color(0xFF16A34A)
+                                          : cs.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    }),
+                  ],
                   Text(
                     _isModelDownloaded
-                        ? "Model downloaded".tl
+                        ? "当前模型：$_selectedVariantLabel（已就绪）"
                         : "Model not downloaded (~@m MB)".tlParams({
                             'm':
                                 ColorizationModelManager.variantById(_selectedVariant)
@@ -365,43 +478,47 @@ class _ColorizationSettingsState extends State<ColorizationSettings> {
                   ],
                   if (_isDownloading) ...[
                     const SizedBox(height: 8),
-                    LinearProgressIndicator(value: _downloadProgress),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(4),
+                      child: LinearProgressIndicator(value: _downloadProgress),
+                    ),
                   ],
                   const SizedBox(height: 12),
                   if (!_usingCustom)
                     Row(
                       children: [
-                      if (!_isModelDownloaded)
-                        Expanded(
-                          child: ElevatedButton.icon(
-                            onPressed:
-                                _isDownloading ? null : _downloadModel,
-                            icon:
-                                _isDownloading
-                                    ? const SizedBox(
+                        if (!_isModelDownloaded)
+                          Expanded(
+                            child: FilledButton.icon(
+                              onPressed:
+                                  _isDownloading ? null : _downloadModel,
+                              icon: _isDownloading
+                                  ? const SizedBox(
                                       width: 16,
                                       height: 16,
                                       child: CircularProgressIndicator(
                                         strokeWidth: 2,
                                       ),
                                     )
-                                    : const Icon(Icons.download),
-                            label: Text(
-                              _isDownloading ? "Downloading...".tl : "Download Model".tl,
+                                  : const Icon(Icons.download_rounded),
+                              label: Text(
+                                _isDownloading
+                                    ? "Downloading...".tl
+                                    : "Download Model".tl,
+                              ),
                             ),
                           ),
-                        ),
-                      if (_isModelDownloaded) ...[
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            onPressed: _deleteModel,
-                            icon: const Icon(Icons.delete_outline),
-                            label: Text("Delete Model".tl),
+                        if (_isModelDownloaded) ...[
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: _deleteModel,
+                              icon: const Icon(Icons.delete_outline_rounded),
+                              label: Text("Delete Model".tl),
+                            ),
                           ),
-                        ),
+                        ],
                       ],
-                    ],
-                  ),
+                    ),
                 ],
               ),
             ),

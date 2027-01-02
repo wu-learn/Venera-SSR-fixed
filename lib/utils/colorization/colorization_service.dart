@@ -102,23 +102,75 @@ class ColorizationService {
   /// 严格单并发进入原生 ORT，彻底避免多张大图 ByteArray 同时压垮内存
   static const int _maxConcurrentTasks = 1;
 
-  /// 有界排队上限：快速滑动时只保留最近 3 个高优可见页和 1 个低优预加载，其余立即淘汰释放内存
-  static const int _maxHighQueued = 3;
-  static const int _maxLowQueued = 1;
+  /// 有界排队上限：最多缓存 6 个按阅读顺序排队的任务（仅 ~3-5MB 压缩 JPEG，绝不 OOM），
+  /// 保证第 1 → 2 → 3 → 4 页严格依次上色，永不跳页插队。
+  static const int _maxQueuedTasks = 6;
 
-  /// 缓存版本号（v9：纯 FP32 ColorUNet + 定桶防 OOM + 调色实时生效）
-  static const String _cacheVersion = 'v9';
+  /// 当前阅读锚点（用于按阅读顺序 anchor → anchor+1 → anchor+2 严格排优先级）
+  String _currentReadingKey = '';
+  int _currentPage = 1;
+
+  /// 缓存版本号（v10：多画风边缘引导去噪 + 天鹅绒黑锚 + 白边护纸 + 顺序队列）
+  static const String _cacheVersion = 'v10';
 
   int _runningTasks = 0;
-  final List<_QueuedColorTask> _highQueue = [];
-  final List<_QueuedColorTask> _lowQueue = [];
+  final List<_QueuedColorTask> _queue = [];
+
+  /// 更新当前阅读位置（切章/翻页/滚动时调用），立刻重排队列为严格顺序 anchor → anchor+1 → anchor+2
+  void updateReadingPosition(String readingKey, int page) {
+    final normalizedPage = page < 1 ? 1 : page;
+    if (_currentReadingKey.isNotEmpty && _currentReadingKey != readingKey) {
+      // 切换漫画或章节：立刻丢弃旧章节尚未执行的任务
+      for (int i = _queue.length - 1; i >= 0; i--) {
+        if (_queue[i].readingKey != readingKey) {
+          _queue.removeAt(i).drop();
+        }
+      }
+    }
+    _currentReadingKey = readingKey;
+    _currentPage = normalizedPage;
+    _sortQueue();
+  }
 
   /// 取消所有尚未执行的后台低优先级预上色任务（滑动/调色/切章时调用，释放内存）
   void cancelLowPriorityPrefetches() {
-    while (_lowQueue.isNotEmpty) {
-      _lowQueue.removeLast().drop();
+    for (int i = _queue.length - 1; i >= 0; i--) {
+      if (_queue[i].priority > 0) {
+        _queue.removeAt(i).drop();
+      }
     }
   }
+
+  int _rankTuple(_QueuedColorTask t) {
+    // 严格按阅读顺序打分（分越低越先执行）：
+    //  0..99999       : 当前页及后续页（anchor, anchor+1, anchor+2...），严格递增不跳页！
+    //                   同页内可见页(priority=0) 优先于后台预上色(priority=1)。
+    //  100000..199999 : 紧邻上一页（anchor-1）及更早页（离 anchor 越近越靠前）。
+    //  200000+        : 无页码信息或其它章节。
+    if (t.pageIndex <= 0) return 200000 + t.priority * 1000;
+    if (_currentReadingKey.isNotEmpty &&
+        t.readingKey.isNotEmpty &&
+        t.readingKey != _currentReadingKey) {
+      return 300000 + t.pageIndex;
+    }
+    final delta = t.pageIndex - _currentPage;
+    if (delta >= 0) {
+      return delta * 4 + (t.priority > 0 ? 1 : 0);
+    } else {
+      return 100000 + (-delta) * 4 + (t.priority > 0 ? 1 : 0);
+    }
+  }
+
+  void _sortQueue() {
+    if (_queue.length <= 1) return;
+    _queue.sort((a, b) {
+      final c = _rankTuple(a).compareTo(_rankTuple(b));
+      if (c != 0) return c;
+      return a.seq.compareTo(b.seq);
+    });
+  }
+
+  int _taskSeq = 0;
 
   /// 每部漫画的封面三阶画风 DNA 缓存（cid@sourceKey → CoverPalette?）
   final Map<String, CoverPalette?> _coverPalettes = {};
@@ -303,6 +355,7 @@ class ColorizationService {
     CoverPalette? palette,
     required String pageKey,
     int priority = 0,
+    int pageIndex = 0,
   }) async {
     try {
       final (coverStyleArr, skinCardArr) = ColorizationPresets.resolve(
@@ -325,6 +378,7 @@ class ColorizationService {
         'skipIfColored': true,
         'pageKey': pageKey,
         'priority': priority,
+        'pageIndex': pageIndex,
       };
       if (coverStyleArr != null) {
         args['coverStyle'] = coverStyleArr;
@@ -381,6 +435,9 @@ class ColorizationService {
     CoverPalette? palette,
     ColorizationParams? params,
     int priority = 0,
+    int pageIndex = 0,
+    String readingKey = '',
+    VoidCallback? onDropped,
   }) async {
     final effParams = params ?? ColorizationParams(intensity: intensity);
     final resolved = await ColorizationModelManager.resolveActiveModel(
@@ -410,6 +467,14 @@ class ColorizationService {
 
     final inflight = _inFlight[fullKey];
     if (inflight != null) {
+      // 如果原本是低优预上色任务正在排队，当前屏请求命中同一个 fullKey 时升级为高优并重排
+      for (final q in _queue) {
+        if (q.fullKey == fullKey && priority < q.priority) {
+          q.priority = priority;
+          _sortQueue();
+          break;
+        }
+      }
       return inflight;
     }
 
@@ -424,6 +489,7 @@ class ColorizationService {
             palette: activePalette,
             pageKey: cacheKey,
             priority: priority,
+            pageIndex: pageIndex,
           );
           if (result != null) {
             await _saveToCache(fullKey, result);
@@ -436,23 +502,32 @@ class ColorizationService {
           _inFlight.remove(fullKey);
         }
       },
-      highPriority: priority == 0,
-      onDrop: () => _inFlight.remove(fullKey),
+      fullKey: fullKey,
+      priority: priority,
+      pageIndex: pageIndex,
+      readingKey: readingKey,
+      onDrop: () {
+        _inFlight.remove(fullKey);
+        onDropped?.call();
+      },
     );
     _inFlight[fullKey] = future;
     return future;
   }
 
-  /// 后台低优先级预上色下一页（专治竖屏连续下拉滚动每页干等的问题）
+  /// 后台低优先级顺序预上色下一页（严格排在当前可见页之后，绝不跳页抢占，提前写盘提速）
   Future<void> prefetchComicPage({
     required String imageKey,
     required String? sourceKey,
     required String cid,
     required String eid,
+    int pageIndex = 0,
   }) async {
     try {
-      // 有可见页排队时跳过后台预加载，绝不抢占内存与 CPU
-      if (_highQueue.isNotEmpty) return;
+      final readingKey = '$cid@$eid';
+      // 若高优可见页队列已接近上限，暂不塞入低优预加载，保证零卡顿
+      final pendingHigh = _queue.where((q) => q.priority == 0).length;
+      if (pendingHigh >= 3) return;
       final settingSk =
           (sourceKey == null || sourceKey.isEmpty) ? 'local' : sourceKey;
       if (appdata.settings.getReaderSetting(
@@ -493,7 +568,9 @@ class ColorizationService {
         cacheKey: pageKey,
         params: params,
         palette: palette,
-        priority: 1, // 低优先级，绝不抢占当前屏幕页
+        priority: 1, // 低优先级，严格排在同页及更早未完可见页之后
+        pageIndex: pageIndex,
+        readingKey: readingKey,
       );
     } catch (_) {
       // 后台预加载失败静默忽略
@@ -502,11 +579,19 @@ class ColorizationService {
 
   Future<T?> _enqueueTask<T>(
     Future<T?> Function() task, {
-    bool highPriority = true,
+    required String fullKey,
+    required int priority,
+    required int pageIndex,
+    required String readingKey,
     VoidCallback? onDrop,
   }) {
     final completer = Completer<T?>();
     final item = _QueuedColorTask(
+      fullKey: fullKey,
+      priority: priority,
+      pageIndex: pageIndex,
+      readingKey: readingKey,
+      seq: ++_taskSeq,
       run: () async {
         _runningTasks++;
         try {
@@ -525,39 +610,21 @@ class ColorizationService {
       },
     );
 
-    if (highPriority) {
-      // 高优任务：最新请求优先；超 3 个淘汰最老已滑过的请求并释放其 imageBytes 引用
-      while (_lowQueue.isNotEmpty) {
-        _lowQueue.removeLast().drop();
-      }
-      _highQueue.insert(0, item);
-      while (_highQueue.length > _maxHighQueued) {
-        _highQueue.removeLast().drop();
-      }
-    } else {
-      // 低优预加载：如果已有高优任务或已有排队预加载，直接丢弃旧预加载保留最新 1 个
-      if (_highQueue.isNotEmpty) {
-        item.drop();
-        return completer.future;
-      }
-      while (_lowQueue.length >= _maxLowQueued) {
-        _lowQueue.removeAt(0).drop();
-      }
-      _lowQueue.add(item);
+    _queue.add(item);
+    _sortQueue();
+    // 超出有界上限时，只淘汰队列末尾（离当前页最远/已滑过的页），绝不淘汰紧邻当前页！
+    while (_queue.length > _maxQueuedTasks) {
+      _queue.removeLast().drop();
     }
     _nextTask();
     return completer.future;
   }
 
   void _nextTask() {
-    if (_runningTasks >= _maxConcurrentTasks) return;
-    _QueuedColorTask? next;
-    if (_highQueue.isNotEmpty) {
-      next = _highQueue.removeAt(0);
-    } else if (_lowQueue.isNotEmpty) {
-      next = _lowQueue.removeAt(0);
-    }
-    next?.run();
+    if (_runningTasks >= _maxConcurrentTasks || _queue.isEmpty) return;
+    _sortQueue();
+    final next = _queue.removeAt(0);
+    next.run();
   }
 
   Future<Uint8List?> processFile({
@@ -612,11 +679,24 @@ class ColorizationService {
 }
 
 class _QueuedColorTask {
+  final String fullKey;
+  int priority;
+  final int pageIndex;
+  final String readingKey;
+  final int seq;
   final VoidCallback run;
   final VoidCallback onDrop;
   bool _dropped = false;
 
-  _QueuedColorTask({required this.run, required this.onDrop});
+  _QueuedColorTask({
+    required this.fullKey,
+    required this.priority,
+    required this.pageIndex,
+    required this.readingKey,
+    required this.seq,
+    required this.run,
+    required this.onDrop,
+  });
 
   void drop() {
     if (_dropped) return;

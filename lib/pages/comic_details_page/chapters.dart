@@ -106,15 +106,24 @@ class _NormalComicChaptersState extends State<_NormalComicChapters> {
                   var value = chapters[key]!;
                   bool visited = (history?.readEpisode ?? {}).contains(i + 1);
                   return Padding(
-                    padding: const EdgeInsets.fromLTRB(4, 4, 4, 4),
+                    padding: const EdgeInsets.all(4),
                     child: Material(
-                      color: context.colorScheme.surfaceContainer,
-                      borderRadius: BorderRadius.circular(16),
+                      color: visited
+                          ? context.colorScheme.surfaceContainerLowest
+                          : context.colorScheme.surfaceContainerLow,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        side: BorderSide(
+                          color: context.colorScheme.outlineVariant
+                              .withValues(alpha: visited ? 0.25 : 0.42),
+                          width: 0.6,
+                        ),
+                      ),
+                      clipBehavior: Clip.antiAlias,
                       child: InkWell(
                         onTap: () => state.read(i + 1),
-                        borderRadius: BorderRadius.circular(16),
                         child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
                           child: Center(
                             child: Text(
                               value,
@@ -122,9 +131,12 @@ class _NormalComicChaptersState extends State<_NormalComicChapters> {
                               textAlign: TextAlign.center,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight:
+                                    visited ? FontWeight.w400 : FontWeight.w500,
                                 color: visited
                                     ? context.colorScheme.outline
-                                    : null,
+                                    : context.colorScheme.onSurface,
                               ),
                             ),
                           ),

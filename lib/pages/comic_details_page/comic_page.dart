@@ -295,56 +295,132 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
     yield const SliverPadding(padding: EdgeInsets.only(top: 8));
 
     yield SliverLazyToBoxAdapter(
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      child: Stack(
         children: [
-          const SizedBox(width: 16),
-          GestureDetector(
-            onTap: () => _viewCover(context),
-            onLongPress: () => _saveCover(context),
-            child: Hero(
-              tag: "cover${widget.heroID}",
-              child: Container(
-                decoration: BoxDecoration(
-                  color: context.colorScheme.primaryContainer,
-                  borderRadius: BorderRadius.circular(8),
-                  boxShadow: [
-                    BoxShadow(
-                      color: context.colorScheme.outlineVariant,
-                      blurRadius: 1,
-                      offset: const Offset(0, 1),
+          Positioned.fill(
+            child: ClipRect(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  ImageFiltered(
+                    imageFilter: ImageFilter.blur(sigmaX: 28, sigmaY: 28),
+                    child: Opacity(
+                      opacity: context.isDarkMode ? 0.24 : 0.16,
+                      child: AnimatedImage(
+                        image: CachedImageProvider(
+                          widget.cover ?? comic.cover,
+                          sourceKey: comic.sourceKey,
+                          cid: comic.id,
+                        ),
+                        fit: BoxFit.cover,
+                      ),
                     ),
-                  ],
-                ),
-                height: 144,
-                width: 144 * 0.72,
-                clipBehavior: Clip.antiAlias,
-                child: AnimatedImage(
-                  image: CachedImageProvider(
-                    widget.cover ?? comic.cover,
-                    sourceKey: comic.sourceKey,
-                    cid: comic.id,
                   ),
-                  width: double.infinity,
-                  height: double.infinity,
-                ),
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          context.colorScheme.surface.withValues(alpha: 0.15),
+                          context.colorScheme.surface,
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
-          const SizedBox(width: 16),
-          Expanded(
-            child: Column(
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
+            child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                SelectableText(comic.title, style: ts.s18),
-                if (comic.subTitle != null)
-                  SelectableText(
-                    comic.subTitle!,
-                    style: ts.s14,
-                  ).paddingVertical(4),
-                Text(
-                  (ComicSource.find(comic.sourceKey)?.name) ?? '',
-                  style: ts.s12,
+                GestureDetector(
+                  onTap: () => _viewCover(context),
+                  onLongPress: () => _saveCover(context),
+                  child: Hero(
+                    tag: "cover${widget.heroID}",
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: context.colorScheme.surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: context.colorScheme.outlineVariant
+                              .withValues(alpha: 0.4),
+                          width: 0.6,
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.16),
+                            blurRadius: 12,
+                            offset: const Offset(0, 5),
+                          ),
+                        ],
+                      ),
+                      height: 162,
+                      width: 116,
+                      clipBehavior: Clip.antiAlias,
+                      child: AnimatedImage(
+                        image: CachedImageProvider(
+                          widget.cover ?? comic.cover,
+                          sourceKey: comic.sourceKey,
+                          cid: comic.id,
+                        ),
+                        width: double.infinity,
+                        height: double.infinity,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SelectableText(
+                        comic.title,
+                        style: const TextStyle(
+                          fontSize: 19,
+                          fontWeight: FontWeight.w700,
+                          height: 1.28,
+                        ),
+                      ),
+                      if (comic.subTitle != null &&
+                          comic.subTitle!.trim().isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 6),
+                          child: SelectableText(
+                            comic.subTitle!,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              color: context.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: context.colorScheme.secondaryContainer
+                              .withValues(alpha: 0.78),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          (ComicSource.find(comic.sourceKey)?.name) ?? '',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: context.colorScheme.onSecondaryContainer,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),
@@ -427,22 +503,29 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
             Row(
               children: [
                 Expanded(
-                  child: FilledButton.tonal(
+                  child: FilledButton.tonalIcon(
                     onPressed: download,
-                    child: Text("Download".tl),
+                    icon: const Icon(Icons.download_rounded, size: 18),
+                    label: Text("Download".tl),
                   ),
                 ),
-                const SizedBox(width: 16),
+                const SizedBox(width: 12),
                 Expanded(
+                  flex: 2,
                   child: hasHistory
-                      ? FilledButton(
+                      ? FilledButton.icon(
                           onPressed: continueRead,
-                          child: Text("Continue".tl),
+                          icon: const Icon(Icons.menu_book_rounded, size: 18),
+                          label: Text("Continue".tl),
                         )
-                      : FilledButton(onPressed: read, child: Text("Read".tl)),
+                      : FilledButton.icon(
+                          onPressed: read,
+                          icon: const Icon(Icons.play_arrow_rounded, size: 20),
+                          label: Text("Read".tl),
+                        ),
                 ),
               ],
-            ).paddingHorizontal(16).paddingVertical(8),
+            ).paddingHorizontal(16).paddingVertical(10),
           if (history != null)
             Container(
               margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -810,12 +893,19 @@ class _ActionButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final cs = context.colorScheme;
+    final active = isActive ?? false;
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(18),
+        color: active
+            ? cs.primaryContainer.withValues(alpha: 0.72)
+            : cs.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(20),
         border: Border.all(
-          color: context.colorScheme.outlineVariant,
+          color: active
+              ? cs.primary.withValues(alpha: 0.35)
+              : cs.outlineVariant.withValues(alpha: 0.42),
           width: 0.6,
         ),
       ),
@@ -826,24 +916,30 @@ class _ActionButton extends StatelessWidget {
           }
         },
         onLongPress: onLongPressed,
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(20),
         child: IconTheme.merge(
-          data: IconThemeData(size: 20, color: iconColor),
+          data: IconThemeData(size: 18, color: iconColor),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               if (isLoading ?? false)
                 const SizedBox(
-                  width: 20,
-                  height: 20,
+                  width: 18,
+                  height: 18,
                   child: CircularProgressIndicator(strokeWidth: 1.8),
                 )
               else
-                (isActive ?? false) ? (activeIcon ?? icon) : icon,
-              const SizedBox(width: 8),
-              Text(text),
+                active ? (activeIcon ?? icon) : icon,
+              const SizedBox(width: 7),
+              Text(
+                text,
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
             ],
-          ).paddingHorizontal(16),
+          ).paddingHorizontal(14),
         ),
       ),
     );

@@ -80,7 +80,15 @@ class _AppbarState extends State<Appbar> {
     var content = Container(
       decoration: BoxDecoration(
         color: widget.backgroundColor ??
-            context.colorScheme.surface.toOpacity(0.86),
+            context.colorScheme.surface.toOpacity(0.90),
+        border: _scrolledUnder
+            ? Border(
+                bottom: BorderSide(
+                  color: context.colorScheme.outlineVariant.withValues(alpha: 0.4),
+                  width: 0.6,
+                ),
+              )
+            : null,
       ),
       height: _kAppBarHeight + context.padding.top,
       child: Row(
@@ -90,25 +98,25 @@ class _AppbarState extends State<Appbar> {
               Tooltip(
                 message: "Back".tl,
                 child: IconButton(
-                  icon: const Icon(Icons.arrow_back),
+                  icon: const Icon(Icons.arrow_back_rounded),
                   onPressed: () => Navigator.maybePop(context),
                 ),
               ),
-          const SizedBox(
-            width: 16,
-          ),
+          const SizedBox(width: 10),
           Expanded(
             child: DefaultTextStyle(
-              style: DefaultTextStyle.of(context).style.copyWith(fontSize: 20),
+              style: DefaultTextStyle.of(context).style.copyWith(
+                    fontSize: 19,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.2,
+                  ),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               child: widget.title,
             ),
           ),
           ...?widget.actions,
-          const SizedBox(
-            width: 8,
-          )
+          const SizedBox(width: 8),
         ],
       ).paddingTop(context.padding.top),
     );
@@ -168,7 +176,7 @@ class SliverAppbar extends StatelessWidget {
   }
 }
 
-const _kAppBarHeight = 52.0;
+const _kAppBarHeight = 56.0;
 
 class _MySliverAppBarDelegate extends SliverPersistentHeaderDelegate {
   final Widget? leading;
@@ -203,17 +211,19 @@ class _MySliverAppBarDelegate extends SliverPersistentHeaderDelegate {
                 ? Tooltip(
                     message: "Back".tl,
                     child: IconButton(
-                      icon: const Icon(Icons.arrow_back),
+                      icon: const Icon(Icons.arrow_back_rounded),
                       onPressed: () => Navigator.maybePop(context),
                     ),
                   )
                 : const SizedBox()),
-        const SizedBox(
-          width: 16,
-        ),
+        const SizedBox(width: 10),
         Expanded(
           child: DefaultTextStyle(
-            style: DefaultTextStyle.of(context).style.copyWith(fontSize: 20),
+            style: DefaultTextStyle.of(context).style.copyWith(
+                  fontSize: 19,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.2,
+                ),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             child: title,
@@ -403,7 +413,7 @@ class _AppTabBarState extends State<AppTabBar> {
           ? BoxDecoration(
               border: Border(
                 bottom: BorderSide(
-                  color: context.colorScheme.outlineVariant,
+                  color: context.colorScheme.outlineVariant.withValues(alpha: 0.42),
                   width: 0.6,
                 ),
               ),
@@ -454,19 +464,21 @@ class _AppTabBarState extends State<AppTabBar> {
   }
 
   Widget buildTab(int i) {
+    final active = i == _controller.animation?.value.round();
     return InkWell(
       onTap: () => onTabClicked(i),
-      borderRadius: BorderRadius.circular(tabRadius),
+      borderRadius: BorderRadius.circular(10),
       child: KeyedSubtree(
         key: keys[i],
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
+          padding: const EdgeInsets.symmetric(horizontal: 14),
           child: DefaultTextStyle(
             style: DefaultTextStyle.of(context).style.copyWith(
-                  color: i == _controller.animation?.value.round()
+                  fontSize: 14,
+                  color: active
                       ? context.colorScheme.primary
-                      : context.colorScheme.onSurface,
-                  fontWeight: FontWeight.w500,
+                      : context.colorScheme.onSurfaceVariant,
+                  fontWeight: active ? FontWeight.w700 : FontWeight.w500,
                 ),
             child: widget.tabs[i],
           ),
@@ -757,7 +769,7 @@ class _SliverSearchBarDelegate extends SliverPersistentHeaderDelegate {
     this.focusNode,
   });
 
-  static const _kAppBarHeight = 52.0;
+  static const _kAppBarHeight = 56.0;
 
   @override
   Widget build(
