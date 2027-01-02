@@ -178,32 +178,31 @@ class ReaderImageProvider
       }
     }
 
-    // ===== AI 上色处理 =====
+    // ===== AI 上色处理（唯一入口，避免与 ComicImage 重复触发二次上色） =====
+    final sk = sourceKey ?? "";
     final enableColorization = appdata.settings.getReaderSetting(
-          cid, sourceKey ?? "", 'enableColorization') ==
+          cid, sk, 'enableColorization') ==
         true;
     if (enableColorization) {
       try {
-        // 每次都按当前选中的变体重新解析路径（切换变体后旧路径指向旧模型文件）
-        if (await ColorizationService.instance.checkModelAvailable()) {
-          // 封面轻引导：调色板已在内存缓存里就直接用；没有就跳过（不在这条路径上等下载，
-          // 预取由 reader 进入时和后台 prefetchPalette 完成，避免每页等封面）。
-          // 黑白封面 paletteForComic 返回 null，模型会自己判断颜色。
+        final params = ColorizationParams.forComic(cid, sk);
+        if (await ColorizationService.instance
+            .checkModelAvailable(variantOverride: params.variantOverride)) {
           CoverPalette? palette;
-          try {
-            palette = await ColorizationService.instance
-                .paletteForComic(cid, sourceKey ?? "");
-          } catch (e) {
-            Log.warning('ReaderImage', 'cover palette failed: $e');
+          if (params.stylePreset == 'cover' || params.skinPreset == 'auto') {
+            try {
+              palette = ColorizationService.instance.getCachedPalette(cid, sk) ??
+                  await ColorizationService.instance.paletteForComic(cid, sk);
+            } catch (e) {
+              Log.warning('ReaderImage', 'cover palette failed: $e');
+            }
           }
           final result = await ColorizationService.instance.processImage(
             imageBytes: bytes,
             cacheKey: key,
-            intensity: (appdata.settings.getReaderSetting(
-                      cid, sourceKey ?? "", 'colorizationIntensity') as num?)
-                  ?.toDouble() ??
-                1.0,
+            params: params,
             palette: palette,
+            priority: 0,
           );
           if (result != null) {
             bytes = result;

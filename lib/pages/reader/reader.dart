@@ -44,10 +44,13 @@ import 'package:venera/utils/volume.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:battery_plus/battery_plus.dart';
 import 'package:flutter_staggered_grid_view/flutter_staggered_grid_view.dart';
+import 'package:venera/utils/colorization/colorization_processor.dart';
 import 'package:venera/utils/colorization/colorization_service.dart';
 import 'package:venera/utils/colorization/cover_palette.dart';
 
 part 'scaffold.dart';
+
+part 'colorization_panel.dart';
 
 part 'images.dart';
 
@@ -229,6 +232,10 @@ class _ReaderState extends State<Reader>
       handleVolumeEvent();
     }
     setImageCacheSize();
+    // 提前后台预热当前漫画的封面三阶画风 DNA 与肤色色卡，减少首屏等待
+    if (appdata.settings.getReaderSetting(cid, type.sourceKey, 'enableColorization') == true) {
+      ColorizationService.instance.prefetchPalette(cid, type.sourceKey);
+    }
     Future.delayed(const Duration(milliseconds: 200), () {
       LocalFavoritesManager().onRead(cid, type);
     });

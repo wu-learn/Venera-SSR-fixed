@@ -84,25 +84,18 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
   Object? _lastException;
   ImageStreamCompleterHandle? _completerHandle;
   
-  // 图像上色相关变量
-  Uint8List? _colorizedBytes;
-  bool _isColorizing = false;
-
   static final Map<int, Size> _cache = {};
 
-  /// 追踪所有活跃的实例，用于在 clear() 时重置所有实例的处理状态
+  /// 追踪所有活跃的实例，用于在 clear() 时无闪烁重刷所有页面（上色参数调整/模型切换立刻生效）
   static final Set<_ComicImageState> _instances = {};
 
   static void clear() {
     _cache.clear();
-    // 重置所有活跃实例的处理状态，并重新触发处理。
-    // 否则 didUpdateWidget 会因 widget.image 未变而不再触发，
-    // 导致开关切换后已显示的图片不重新处理（超分/上色不生效）。
+    PaintingBinding.instance.imageCache.clear();
+    PaintingBinding.instance.imageCache.clearLiveImages();
     for (final instance in _instances) {
       if (instance.mounted) {
-        instance._colorizedBytes = null;
-        instance._isColorizing = false;
-        instance._triggerImageColorization();
+        instance._resolveImage(forceGapless: true);
       }
     }
   }
@@ -133,7 +126,6 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
   void didChangeDependencies() {
     _updateInvertColors();
     _resolveImage();
-    _triggerImageColorization();
 
     if (TickerMode.of(context)) {
       _listenToStream();
@@ -148,13 +140,7 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
   void didUpdateWidget(ComicImage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.image != oldWidget.image) {
-      // 当图像更换时，必须重置已处理的字节数据和处理状态，
-      // 否则 _colorizedBytes 仍指向旧图的结果，
-      // 触发方法会因 "!= null" 提前返回，导致新图永远不会被处理。
-      _colorizedBytes = null;
-      _isColorizing = false;
       _resolveImage();
-      _triggerImageColorization();
     }
   }
 
@@ -186,123 +172,7 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
         SemanticsBinding.instance.accessibilityFeatures.invertColors;
   }
 
-  /// 触发图像上色处理
-  Future<void> _triggerImageColorization() async {
-    final provider = _getReaderImageProvider();
-
-    // 检查是否启用了上色功能
-    bool enableColorization;
-    if (provider != null) {
-      enableColorization = appdata.settings.getReaderSetting(
-            provider.cid,
-            provider.sourceKey ?? "",
-            'enableColorization',
-          ) ==
-          true;
-    } else {
-      enableColorization = appdata.settings['enableColorization'] == true;
-    }
-
-    if (!enableColorization) {
-      if (_colorizedBytes != null) {
-        setState(() {
-          _colorizedBytes = null;
-        });
-      }
-      return;
-    }
-
-    if (_colorizedBytes != null || _isColorizing) return;
-
-    // 如果没有可用的图像 provider，不标记为正在处理以避免永久卡住
-    if (provider == null) return;
-
-    // 每次都按当前选中的变体解析模型路径（切换变体后旧路径会指向别的模型文件），
-    // 不可用则静默跳过（避免卡住 _isColorizing）
-    if (!await ColorizationService.instance.checkModelAvailable()) {
-      return;
-    }
-
-    _isColorizing = true;
-
-    try {
-      final chunkController = StreamController<ImageChunkEvent>();
-      chunkController.stream.listen(null, onError: (_) {});
-      final imageBytes = await provider.load(
-        chunkController,
-        () {},
-      );
-      unawaited(chunkController.close());
-
-      if (imageBytes.isEmpty) {
-        Log.warning('ComicImage', 'Colorization: empty image bytes for ${provider.key}');
-        _isColorizing = false;
-        return;
-      }
-
-      // 加载过程中 widget 可能已被销毁
-      if (!mounted) {
-        _isColorizing = false;
-        return;
-      }
-
-      Log.info('ComicImage', 'Colorization: start processing ${provider.key}');
-
-      // 封面轻引导调色板（内存缓存命中即用；黑白封面返回 null，模型自己判断颜色）
-      CoverPalette? palette;
-      try {
-        palette = await ColorizationService.instance.paletteForComic(
-          provider.cid,
-          provider.sourceKey ?? "",
-        );
-      } catch (e) {
-        Log.warning('ComicImage', 'cover palette failed: $e');
-      }
-
-      final result = await ColorizationService.instance.processImage(
-        imageBytes: imageBytes,
-        cacheKey: provider.key,
-        intensity: (appdata.settings.getReaderSetting(
-              provider.cid,
-              provider.sourceKey ?? "",
-              'colorizationIntensity',
-            ) as num?)?.toDouble() ?? 1.0,
-        palette: palette,
-      );
-
-      if (!mounted) {
-        _isColorizing = false;
-        return;
-      }
-
-      if (result != null) {
-        Log.info('ComicImage', 'Colorization: done ${provider.key}');
-        setState(() {
-          _colorizedBytes = result;
-          _isColorizing = false;
-        });
-      } else {
-        Log.warning('ComicImage', 'Colorization: null result for ${provider.key}');
-        _isColorizing = false;
-      }
-    } catch (e, s) {
-      Log.error('ComicImage', 'Colorization processing error: $e', s);
-      _isColorizing = false;
-    }
-  }
-
-  /// 从可能被 ResizeImage 包装的 widget.image 中提取 ReaderImageProvider
-  ReaderImageProvider? _getReaderImageProvider() {
-    ImageProvider imageProvider = widget.image;
-    if (imageProvider is ResizeImage) {
-      imageProvider = imageProvider.imageProvider;
-    }
-    return imageProvider is ReaderImageProvider
-        ? imageProvider as ReaderImageProvider
-        : null;
-  }
-
-  void _resolveImage() {
+  void _resolveImage({bool forceGapless = false}) {
     final ScrollAwareImageProvider provider = ScrollAwareImageProvider<Object>(
       context: _scrollAwareContext,
       imageProvider: widget.image,
@@ -314,7 +184,7 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
           ? Size(widget.width!, widget.height!)
           : null,
     ));
-    _updateSourceStream(newStream);
+    _updateSourceStream(newStream, forceGapless: forceGapless);
   }
 
   ImageStreamListener? _imageStreamListener;
@@ -362,7 +232,7 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
   // Updates _imageStream to newStream, and moves the stream listener
   // registration from the old stream to the new stream (if a listener was
   // registered).
-  void _updateSourceStream(ImageStream newStream) {
+  void _updateSourceStream(ImageStream newStream, {bool forceGapless = false}) {
     if (_imageStream?.key == newStream.key) {
       return;
     }
@@ -371,7 +241,7 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
       _imageStream!.removeListener(_getListener());
     }
 
-    if (!widget.gaplessPlayback) {
+    if (!widget.gaplessPlayback && !forceGapless) {
       setState(() {
         _replaceImage(info: null);
       });
@@ -508,34 +378,7 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
         }
       }
 
-      if (_colorizedBytes != null && _imageInfo != null) {
-        // 使用上色后的图像
-        Widget result = Image.memory(
-          _colorizedBytes!,
-          width: width,
-          height: height,
-          fit: widget.fit ?? BoxFit.contain,
-          filterQuality: widget.filterQuality,
-          alignment: widget.alignment,
-          repeat: widget.repeat,
-        );
-        if (!widget.excludeFromSemantics) {
-          result = Semantics(
-            container: widget.semanticLabel != null,
-            image: true,
-            label: widget.semanticLabel ?? '',
-            child: result,
-          );
-        }
-        result = SizedBox(
-          width: width,
-          height: height,
-          child: Center(
-            child: result,
-          ),
-        );
-        return result;
-      } else if (_imageInfo != null) {
+      if (_imageInfo != null) {
         // build image
         Widget result = RawImage(
           // Do not clone the image, because RawImage is a stateless wrapper.

@@ -235,6 +235,15 @@ class Settings with ChangeNotifier {
     'anime4KV4Intensity': 1.0, // v4 upscale intensity (reserved, currently fixed 1.0)
     'enableColorization': false, // enable image colorization
     'colorizationIntensity': 1.0, // colorization intensity (0.3 - 1.2)
+    'colorizationLongSide': 512, // 384(极速) / 512(均衡) / 640(精细)
+    'colorizationStylePreset': 'cover', // cover | airy | pastel | original | cinema
+    'colorizationSkinPreset': 'auto', // auto | porcelain | peach | sunny | cool | none
+    'colorizationStyleStrength': 0.75, // 封面/预设画风跟随强度 (0.0 - 1.0)
+    'colorizationSaturation': 0.94, // 饱和度 (0.3 - 1.4)
+    'colorizationWarmth': 0.0, // 色温 (-15.0 - 15.0)
+    'colorizationToneLift': 0.15, // 暗部网点变浅 (-0.2 - 0.6)
+    'colorizationInkMultiply': 0.90, // 高频墨线正片叠底强度 (0.0 - 1.0)
+    'colorizationVariantOverride': '', // 单本模型覆盖（空字符串=跟随全局）
   };
 
   operator [](String key) {

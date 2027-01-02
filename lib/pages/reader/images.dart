@@ -786,6 +786,10 @@ class _ContinuousModeState extends State<_ContinuousMode>
     for (int i = current + 1; i <= current + preCacheCount; i++) {
       if (i <= reader.maxPage && !cached[i]) {
         _preDownloadImage(i, context);
+        // 竖屏连续下拉模式：顺带低优先级后台预上色后 2 页，滑动到下一页时 0ms 瞬出彩图
+        if (i <= current + 2) {
+          _preColorizeImage(i, context);
+        }
         cached[i] = true;
       }
     }
@@ -1248,6 +1252,27 @@ void _preDownloadImage(int page, BuildContext context) {
   var eid = reader.eid;
   var sourceKey = reader.type.comicSource?.key;
   ImageDownloader.loadComicImage(imageKey, sourceKey, cid, eid);
+}
+
+/// 后台低优先级预上色指定页（不阻塞当前屏加载，上色结果写入磁盘缓存，滑到时秒显）
+void _preColorizeImage(int page, BuildContext context) {
+  if (!App.isAndroid) return;
+  if (page <= 0 || page > context.reader.images!.length) {
+    return;
+  }
+  var reader = context.reader;
+  var cid = reader.cid;
+  var sk = reader.type.sourceKey;
+  if (appdata.settings.getReaderSetting(cid, sk, 'enableColorization') != true) {
+    return;
+  }
+  var imageKey = reader.images![page - 1];
+  unawaited(ColorizationService.instance.prefetchComicPage(
+    imageKey: imageKey,
+    sourceKey: reader.type.comicSource?.key ?? sk,
+    cid: cid,
+    eid: reader.eid,
+  ));
 }
 
 class _SwipeChangeChapterProgress extends StatefulWidget {

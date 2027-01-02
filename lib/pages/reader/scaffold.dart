@@ -411,6 +411,31 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
         ),
       if (App.isAndroid)
         Tooltip(
+          message: "AI 上色调色".tl,
+          child: IconButton(
+            icon: Icon(
+              appdata.settings.getReaderSetting(
+                        context.reader.cid,
+                        context.reader.type.sourceKey,
+                        'enableColorization',
+                      ) ==
+                      true
+                  ? Icons.palette
+                  : Icons.palette_outlined,
+              color: appdata.settings.getReaderSetting(
+                        context.reader.cid,
+                        context.reader.type.sourceKey,
+                        'enableColorization',
+                      ) ==
+                      true
+                  ? context.colorScheme.primary
+                  : null,
+            ),
+            onPressed: openColorizationPanel,
+          ),
+        ),
+      if (App.isAndroid)
+        Tooltip(
           message: "Screen Rotation".tl,
           child: IconButton(
             icon: () {
@@ -679,6 +704,25 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
     var filename =
         "${context.reader.widget.name}_EP${context.reader.chapter}_P${imageIndex + 1}${fileType.ext}";
     Share.shareFile(data: data, filename: filename, mime: fileType.mime);
+  }
+
+  void openColorizationPanel() {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      barrierColor: Colors.black26,
+      builder: (_) => _ColorizationTuningSheet(
+        comicId: context.reader.cid,
+        comicSource: context.reader.type.sourceKey,
+        onRefresh: () {
+          if (mounted) {
+            update();
+            context.reader.update();
+          }
+        },
+      ),
+    );
   }
 
   void openSetting() {

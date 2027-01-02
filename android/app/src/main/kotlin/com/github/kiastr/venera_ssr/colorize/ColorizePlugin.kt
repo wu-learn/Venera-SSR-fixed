@@ -11,14 +11,17 @@ import org.opencv.android.OpenCVLoader
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
-import java.util.concurrent.Executors
+import java.util.concurrent.PriorityBlockingQueue
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * MethodChannel 桥接：Dart 侧通过 'colorize' 方法调用原生计算核心。
- * 单次调用完成：输入图片字节 -> 预处理 -> ONNX 推理 -> 后处理 -> 返回 PNG 字节。
  *
- * 移植自 AiColorize（com.kiastr.aicolorize.ColorizePlugin），改为接收/返回内存字节，
- * 避免中间落盘，更契合 Venera 的缓存式图片处理管线。
+ * 升级点：
+ *  1) 优先级单线程推理队列：当前可见页 / 实时调色预览（priority=0，后进先出 LIFO 插队）
+ *     永远优先于后台预上色任务（priority=1，先进先出 FIFO），快速翻页绝不卡死在旧页上；
+ *  2) 原图已是彩页时直接零损原样返回原字节，不破坏官彩页与彩漫；
+ *  3) 透传三阶封面画风 DNA、肤色三阶色卡、正片叠底、暗部变浅、饱和度/色温等全套调色参数。
  */
 class ColorizePlugin : MethodChannel.MethodCallHandler {
 
@@ -31,21 +34,49 @@ class ColorizePlugin : MethodChannel.MethodCallHandler {
         }
     }
 
+    private class PrioritizedTask(
+        val priority: Int, // 0 = 高优（当前屏/实时调色），1 = 低优（后台预上色）
+        val seq: Long,
+        val action: () -> Unit,
+    ) : Comparable<PrioritizedTask> {
+        override fun compareTo(other: PrioritizedTask): Int {
+            if (priority != other.priority) return priority.compareTo(other.priority)
+            // 高优任务用 LIFO（最新翻到的页最先算）；低优预加载用 FIFO（按页码顺序算）
+            return if (priority == 0) other.seq.compareTo(seq) else seq.compareTo(other.seq)
+        }
+    }
+
     private val context: Context
     private val engine = ColorizeEngine()
-    private val executor = Executors.newSingleThreadExecutor()
-    // ORT 同一个 session 不支持多线程并发 run，这里用锁串行化推理；
-    // executor 仍单线程，保证 Dart 侧的多并发请求按序结果不错乱。
+    private val taskSeq = AtomicLong(0)
+    private val taskQueue = PriorityBlockingQueue<PrioritizedTask>()
+    private val workerThread = Thread({
+        while (!Thread.currentThread().isInterrupted) {
+            try {
+                val task = taskQueue.take()
+                task.action()
+            } catch (_: InterruptedException) {
+                break
+            } catch (_: Throwable) {
+            }
+        }
+    }, "venera-colorize-worker").apply {
+        isDaemon = true
+        start()
+    }
     private val inferenceLock = Any()
 
     constructor(context: Context) {
         this.context = context
     }
 
+    private fun submitTask(priority: Int, action: () -> Unit) {
+        taskQueue.put(PrioritizedTask(priority, taskSeq.incrementAndGet(), action))
+    }
+
     @Volatile
     private var openCvReady = false
 
-    /** OpenCV 4.x Maven AAR 通过 OpenCVLoader.initDebug() 加载内置 .so（debug/release 均可用）。 */
     private fun ensureOpenCv() {
         if (!openCvReady) {
             synchronized(this) {
@@ -56,32 +87,49 @@ class ColorizePlugin : MethodChannel.MethodCallHandler {
         }
     }
 
+    private fun asFloatArray(raw: Any?): FloatArray? {
+        if (raw == null) return null
+        return when (raw) {
+            is FloatArray -> raw
+            is DoubleArray -> FloatArray(raw.size) { raw[it].toFloat() }
+            is List<*> -> {
+                val out = FloatArray(raw.size)
+                for (i in raw.indices) {
+                    val v = raw[i] as? Number ?: return null
+                    out[i] = v.toFloat()
+                }
+                out
+            }
+            else -> null
+        }
+    }
+
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         if (call.method == "resetSession") {
-            // 丢弃已缓存的 ONNX 会话，下次推理按当前模型路径重新加载。
-            // 切换/导入/删除模型后必须调用，否则 ModelManager 按路径缓存会沿用旧会话。
             engine.resetSession()
             result.success(null)
             return
         }
+        if (call.method == "clearRawCache") {
+            engine.clearRawCache()
+            result.success(null)
+            return
+        }
         if (call.method == "copyUri") {
-            // 通过 ContentResolver 以有界分块（64KB）把 content URI / 文件路径拷贝到目标路径。
-            // 用于导入外部模型文件：避免把 ~243MB 模型一次性读入内存（OOM），
-            // 也避免 openRead 在 content URI 下不可靠的流式实现把文件拷坏。
             val uri = call.argument<String>("uri")
             val destPath = call.argument<String>("destPath")
             if (uri == null || destPath == null) {
                 result.error("BAD_ARGS", "uri / destPath required", null)
                 return
             }
-            executor.execute {
+            submitTask(0) {
                 try {
                     val resolver = context.contentResolver
                     val srcUri = Uri.parse(uri)
                     val input = resolver.openInputStream(srcUri)
                     if (input == null) {
                         result.error("COPY_FAILED", "Cannot open input stream for $uri", null)
-                        return@execute
+                        return@submitTask
                     }
                     var total = 0L
                     input.use {
@@ -99,24 +147,18 @@ class ColorizePlugin : MethodChannel.MethodCallHandler {
                     }
                     result.success(total)
                 } catch (e: Throwable) {
-                    // 捕获 Throwable（含 OOM/IO 异常），以 PlatformException 返回而非让进程崩溃
                     result.error("COPY_FAILED", e.message ?: "unknown error", null)
                 }
             }
             return
         }
         if (call.method == "probeModel") {
-            // 探测外部 .onnx 应使用的推理类型：读取输入/输出张量签名。
-            //  - 输入通道 5 → 'manga'（漫画模型 [1,5,H,W]）
-            //  - 输入通道 3 且输出通道 2 → 'ddcolor'（Lab ab）
-            //  - 输入通道 3 且输出通道 3 → 'deoldify'
-            //  - 其他（含 1 通道）→ null（调用方回退当前变体类型）
             val modelPath = call.argument<String>("modelPath")
             if (modelPath == null) {
                 result.error("BAD_ARGS", "modelPath required", null)
                 return
             }
-            executor.execute {
+            submitTask(0) {
                 try {
                     val type = engine.probeModelType(modelPath)
                     result.success(type)
@@ -132,47 +174,75 @@ class ColorizePlugin : MethodChannel.MethodCallHandler {
         }
         val imageBytes = call.argument<ByteArray>("imageBytes")
         val modelPath = call.argument<String>("modelPath")
-        val type = call.argument<String>("type") ?: "deoldify"
+        val type = call.argument<String>("type") ?: "mlc_v6"
         val useNnapi = call.argument<Boolean>("useNnapi") ?: false
         val intensity = call.argument<Double>("intensity")?.toFloat() ?: 1.0f
-        // 封面调色板（可选）：目标色相均值(a,b)与平均饱和度；缺省时用模型默认后处理。
         val paletteA = call.argument<Double>("paletteA")?.toFloat()
         val paletteB = call.argument<Double>("paletteB")?.toFloat()
         val paletteSat = call.argument<Double>("paletteSat")?.toFloat()
+
+        // v8 升级参数
+        val longSide = call.argument<Int>("longSide") ?: 512
+        val saturation = call.argument<Double>("saturation")?.toFloat() ?: 0.94f
+        val warmth = call.argument<Double>("warmth")?.toFloat() ?: 0.0f
+        val toneLift = call.argument<Double>("toneLift")?.toFloat() ?: 0.15f
+        val inkMultiply = call.argument<Double>("inkMultiply")?.toFloat() ?: 0.90f
+        val styleStrength = call.argument<Double>("styleStrength")?.toFloat() ?: 0.75f
+        val coverStyle = asFloatArray(call.argument<Any>("coverStyle"))
+        val skinCard = asFloatArray(call.argument<Any>("skinCard"))
+        val skipIfColored = call.argument<Boolean>("skipIfColored") ?: true
+        val pageKey = call.argument<String>("pageKey")
+        val priority = call.argument<Int>("priority") ?: 0
 
         if (imageBytes == null || modelPath == null) {
             result.error("BAD_ARGS", "imageBytes / modelPath 不能为空", null)
             return
         }
 
-        // 推理在后台线程执行，避免阻塞 UI（MethodChannel 结果回主线程派发）
-        executor.execute {
+        val params = ColorizeEngine.ColorizeParams(
+            intensity = intensity,
+            longSide = longSide,
+            saturation = saturation,
+            warmth = warmth,
+            toneLift = toneLift,
+            inkMultiply = inkMultiply,
+            styleStrength = styleStrength,
+            coverStyle = coverStyle,
+            skinCard = skinCard,
+            palette = if (paletteA != null && paletteB != null && paletteSat != null)
+                ColorizeEngine.CoverPalette(paletteA, paletteB, paletteSat) else null,
+            pageKey = pageKey,
+        )
+
+        submitTask(priority) {
             try {
                 ensureOpenCv()
                 if (!openCvReady) {
                     result.error("OPENCV_FAILED", "OpenCV native libs failed to load", null)
-                    return@execute
+                    return@submitTask
                 }
                 val inputBitmap = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
                     ?: run {
                         result.error("DECODE_FAILED", "无法解码输入图片", null)
-                        return@execute
+                        return@submitTask
                     }
+                // 自动跳过官方彩页/全彩漫（阈值 12% 彩色像素，避免被 2% 彩色汉化组水印误触发）
+                if (skipIfColored && type != "esrgan" && engine.isAlreadyColored(inputBitmap)) {
+                    inputBitmap.recycle()
+                    result.success(imageBytes)
+                    return@submitTask
+                }
                 val outBitmap = synchronized(inferenceLock) {
                     engine.colorize(
-                        inputBitmap, modelPath, type, useNnapi, intensity,
-                        paletteA, paletteB, paletteSat,
+                        inputBitmap, modelPath, type, useNnapi, params,
                     )
                 }
                 val baos = ByteArrayOutputStream()
-                // 上色结果用 JPEG(q95) 回传而不是 PNG：PNG 编码 1200x1686 要 ~250ms，
-                // JPEG 只要 ~17ms，解码也快 5 倍，页面切换更顺滑；肉眼几乎无差别。
-                outBitmap.compress(Bitmap.CompressFormat.JPEG, 95, baos)
+                outBitmap.compress(Bitmap.CompressFormat.JPEG, 94, baos)
                 inputBitmap.recycle()
                 outBitmap.recycle()
                 result.success(baos.toByteArray())
             } catch (e: Throwable) {
-                // 捕获 Throwable（含 Error/OOM），以 PlatformException 返回而非让进程崩溃
                 result.error("COLORIZE_FAILED", e.message ?: "unknown error", null)
             }
         }

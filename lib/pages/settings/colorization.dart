@@ -18,7 +18,7 @@ class _ColorizationSettingsState extends State<ColorizationSettings> {
   String? _customModelName;
   List<String> _modelUrls = [];
   bool _usingCustom = false;
-  String _selectedVariant = 'deoldify';
+  String _selectedVariant = ColorizationModelManager.defaultVariantId;
 
   @override
   void initState() {
@@ -314,6 +314,7 @@ class _ColorizationSettingsState extends State<ColorizationSettings> {
                               await ColorizationService.instance.clearCache();
                               await ColorizationService.instance.checkModelAvailable();
                               PaintingBinding.instance.imageCache.clear();
+                              PaintingBinding.instance.imageCache.clearLiveImages();
                               ComicImage.clear();
                               await _refreshModelStatus();
                             },

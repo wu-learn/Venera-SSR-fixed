@@ -12,8 +12,14 @@ import org.opencv.core.Rect
 import org.opencv.core.Scalar
 import org.opencv.core.Size
 import org.opencv.imgproc.Imgproc
+import java.nio.FloatBuffer
 import java.util.Collections
+import java.util.LinkedHashMap
+import kotlin.math.atan2
+import kotlin.math.exp
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
+import kotlin.math.sqrt
 
 /**
  * 上色/超分计算核心。三个函数严格对齐参考实现：
@@ -42,21 +48,104 @@ class ColorizeEngine {
     private val env: OrtEnvironment = OrtEnvironment.getEnvironment()
     private val modelManager = ModelManager(env)
 
+    /** 原始低分 AI 预测结果 LRU 缓存：单本实时调色拖动滑块时直接命中，跳过 ONNX 推理，~50ms 瞬时刷新。 */
+    private class RawPred(val rgbU8: ByteArray, val w: Int, val h: Int)
+    private val rawPredCache = object : LinkedHashMap<String, RawPred>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, RawPred>?): Boolean {
+            return size > 6
+        }
+    }
+
+    fun clearRawCache() {
+        synchronized(rawPredCache) {
+            rawPredCache.clear()
+        }
+    }
+
+    /** 封面提取的旧版简化调色板（兼容旧漫画模型）。 */
+    data class CoverPalette(val a: Float, val b: Float, val sat: Float)
+
+    /** 全套上色与画风调色参数（支持按单本漫画独立配置并实时生效）。 */
+    data class ColorizeParams(
+        val intensity: Float = 1.0f,
+        val longSide: Int = 512,
+        val saturation: Float = 0.94f,
+        val warmth: Float = 0.0f,
+        val toneLift: Float = 0.15f,
+        val inkMultiply: Float = 0.90f,
+        val styleStrength: Float = 0.75f,
+        /**
+         * 13 元素三阶画风 DNA：
+         * [0..3]  L_p15, L_p50, L_p85, C_p65
+         * [4..6]  shdA, shdB, shdC
+         * [7..9]  midA, midB, midC
+         * [10..12] hiA, hiB, hiC
+         */
+        val coverStyle: FloatArray? = null,
+        /**
+         * 9 元素肤色三阶色卡（亮/灰/暗对号入座）：
+         * [0..2] shdL, shdA, shdB
+         * [3..5] midL, midA, midB
+         * [6..8] hiL,  hiA,  hiB
+         */
+        val skinCard: FloatArray? = null,
+        val palette: CoverPalette? = null,
+        val pageKey: String? = null,
+    )
+
+    /**
+     * 判断原图是否已经是彩色页面（官方彩页/全彩条漫）。
+     * 128x128 缩略图在 Lab 空间统计彩度 C > 12 的像素占比，超过 12% 判定为彩页：
+     * 实测带彩色汉化组 Logo 水印的黑白页占比约 2%，不会误跳过；官彩页通常 35%~85%。
+     */
+    fun isAlreadyColored(inputBitmap: Bitmap): Boolean {
+        val (working, needsRecycle) = if (inputBitmap.config == Bitmap.Config.ARGB_8888) {
+            Pair(inputBitmap, false)
+        } else {
+            Pair(inputBitmap.copy(Bitmap.Config.ARGB_8888, false), true)
+        }
+        try {
+            if (working.width <= 0 || working.height <= 0) return false
+            val bgr = ImageUtils.bitmapToBgrMat(working)
+            val small = Mat()
+            Imgproc.resize(bgr, small, Size(128.0, 128.0), 0.0, 0.0, Imgproc.INTER_AREA)
+            bgr.release()
+            val f = Mat()
+            small.convertTo(f, CvType.CV_32FC3, 1.0 / 255.0)
+            small.release()
+            val lab = Mat()
+            Imgproc.cvtColor(f, lab, Imgproc.COLOR_BGR2Lab)
+            f.release()
+            val n = 128 * 128
+            val buf = FloatArray(n * 3)
+            lab.get(0, 0, buf)
+            lab.release()
+            var colored = 0
+            for (i in 0 until n) {
+                val a = buf[i * 3 + 1]
+                val b = buf[i * 3 + 2]
+                if (a * a + b * b > 144.0f) { // C > 12.0
+                    colored++
+                }
+            }
+            return (colored.toDouble() / n.toDouble()) > 0.12
+        } catch (_: Throwable) {
+            return false
+        } finally {
+            if (needsRecycle) working.recycle()
+        }
+    }
+
     /**
      * 单次处理：输入已解码的 Bitmap，返回处理后的 Bitmap。
-     * 不负责输入 Bitmap 的回收（由调用方持有），仅回收内部 Mat 与输出 Bitmap 之外的中间对象。
      */
     fun colorize(
         inputBitmap: Bitmap,
         modelPath: String,
         type: String,
         useNnapi: Boolean,
-        intensity: Float,
-        paletteA: Float? = null,
-        paletteB: Float? = null,
-        paletteSat: Float? = null,
+        params: ColorizeParams,
     ): Bitmap {
-        // Utils.bitmapToMat 要求 ARGB_8888；非该配置会产出异常/空 Mat（曾导致 resize 空源崩溃）
         val (working, needsRecycle) = if (inputBitmap.config == Bitmap.Config.ARGB_8888) {
             Pair(inputBitmap, false)
         } else {
@@ -66,21 +155,42 @@ class ColorizeEngine {
             if (needsRecycle) working.recycle()
             throw IllegalArgumentException("图片尺寸无效: ${working.width}x${working.height}")
         }
-        val session = modelManager.getSession(modelPath, useNnapi)
-        val palette = if (paletteA != null && paletteB != null && paletteSat != null)
-            CoverPalette(paletteA, paletteB, paletteSat) else null
+        // MLC-v6 为纯 FP32 FastViT，优先启用 XNNPACK 加速；ColorUNet FP16 / INT8 模型按 CPU/MLAS 更稳
+        val preferXnn = (type == "mlc_v6" || type == "deoldify" || type == "ddcolor")
+        val session = modelManager.getSession(modelPath, useNnapi, preferXnnpack = preferXnn)
         val out = when (type) {
-            "ddcolor" -> colorizeDdcolor(working, session, intensity)
-            "manga" -> colorizeManga(working, session, intensity, palette)
-            "esrgan" -> colorizeEsrgan(working, session, modelPath, useNnapi, intensity)
-            else -> colorizeDeoldify(working, session, intensity)
+            "mlc_v6" -> colorizeMlcV6(working, session, modelPath, params)
+            "colorunet" -> colorizeColorUnet(working, session, modelPath, params)
+            "ddcolor" -> colorizeDdcolor(working, session, params.intensity)
+            "manga" -> colorizeManga(working, session, params.intensity, params.palette)
+            "esrgan" -> colorizeEsrgan(working, session, modelPath, useNnapi, params.intensity)
+            else -> colorizeDeoldify(working, session, params.intensity)
         }
         if (needsRecycle) working.recycle()
         return out
     }
 
-    /** 封面提取的调色板：主体色相均值(a,b) 与平均饱和度，用于引导整页风格。 */
-    data class CoverPalette(val a: Float, val b: Float, val sat: Float)
+    /** 旧签名兼容重载（供内部/历史调用点兼容）。 */
+    fun colorize(
+        inputBitmap: Bitmap,
+        modelPath: String,
+        type: String,
+        useNnapi: Boolean,
+        intensity: Float,
+        paletteA: Float? = null,
+        paletteB: Float? = null,
+        paletteSat: Float? = null,
+    ): Bitmap = colorize(
+        inputBitmap,
+        modelPath,
+        type,
+        useNnapi,
+        ColorizeParams(
+            intensity = intensity,
+            palette = if (paletteA != null && paletteB != null && paletteSat != null)
+                CoverPalette(paletteA, paletteB, paletteSat) else null,
+        ),
+    )
 
     // ----------------------------------------------------------------
     // DeOldify：输入 0–255，输出完整 BGR，再与原图 L 通道在 LAB 合并
@@ -214,14 +324,14 @@ class ColorizeEngine {
         // orig_l = BGR2Lab[:,:,:1]（float LAB, L∈[0,100]）
         val labFull = Mat()
         Imgproc.cvtColor(imgNorm, labFull, Imgproc.COLOR_BGR2Lab)
-        imgNorm.release()
         val origL = Mat()
         Core.extractChannel(labFull, origL, 0)
         labFull.release()
 
-        // img_resized side x side
+        // img_resized side x side（修复：必须在 resize 之后再 release imgNorm，避免空 Mat 崩溃）
         val imgResized = Mat()
         Imgproc.resize(imgNorm, imgResized, Size(side.toDouble(), side.toDouble()))
+        imgNorm.release()
         // img_l from resized
         val labResized = Mat()
         Imgproc.cvtColor(imgResized, labResized, Imgproc.COLOR_BGR2Lab)
@@ -351,6 +461,7 @@ class ColorizeEngine {
         planes.add(zeros)
         val five = Mat()
         Core.merge(planes, five) // (inH,inW,5) float32
+        grayF.release()
         zeros.release()
 
         val buf = ImageUtils.hwcToNchwFloatBuffer(five)
@@ -524,7 +635,8 @@ class ColorizeEngine {
         Core.multiply(lDiff, w2, lFix)
         Core.add(lCh, lFix, lCh)
         lFix.release(); lDiff.release()
-        // 暗部色度门控：k = smoothstep((L0-10)/20)，L0<=10 去色，L0>=30 全保留
+        // 暗部色度门控掩码：k = smoothstep((L0-10)/20)，留到封面引导与纸白中和之后再最后乘，
+        // 避免纸白减偏或封面偏移把纯黑发/黑墨重新染偏。
         val kCh = Mat()
         Core.subtract(origL, Scalar(10.0), kCh)
         Core.multiply(kCh, Scalar(1.0 / 20.0), kCh)
@@ -537,11 +649,25 @@ class ColorizeEngine {
         Core.add(t2, Scalar(3.0), t2)
         Core.multiply(k2, t2, kCh)      // k = smoothstep
         t2.release(); k2.release()
-        Core.multiply(aCh, kCh, aCh)
-        Core.multiply(bCh, kCh, bCh)
-        kCh.release(); w2.release(); origL.release()
+        // 白纸色度门控掩码：wPaper = 1 - smoothstep((L0-93)/4)，保证纸边和对话框纯白不被封面偏移染黄
+        val wPaper = Mat()
+        Core.subtract(origL, Scalar(93.0), wPaper)
+        Core.multiply(wPaper, Scalar(1.0 / 4.0), wPaper)
+        Core.min(wPaper, Scalar(1.0), wPaper)
+        Core.max(wPaper, Scalar(0.0), wPaper)
+        val wp2 = Mat()
+        Core.multiply(wPaper, wPaper, wp2)
+        val tp = Mat()
+        Core.multiply(wPaper, Scalar(-2.0), tp)
+        Core.add(tp, Scalar(3.0), tp)
+        Core.multiply(wp2, tp, wPaper)
+        tp.release(); wp2.release()
+        val onesPaper = Mat.ones(wPaper.size(), wPaper.type())
+        val keepPaper = Mat()
+        Core.subtract(onesPaper, wPaper, keepPaper)
+        onesPaper.release(); wPaper.release(); w2.release(); origL.release()
 
-        // 纸白判定：原图灰度 > 0.93 的像素
+        // 纸白判定：原图灰度 > 0.93 的像素；减偏量钳位在 [-8, 8]，避免夜景高光误把整页拉向补色
         val paperMask = Mat()
         val grayFPost = Mat()
         grayU8.convertTo(grayFPost, CvType.CV_32F, 1.0 / 255.0)
@@ -549,31 +675,42 @@ class ColorizeEngine {
         grayFPost.release()
         val paperCount = Core.countNonZero(paperMask)
         if (paperCount > 100) {
-            val meanA = Core.mean(aCh, paperMask)
-            val meanB = Core.mean(bCh, paperMask)
-            // aCh/bCh 是单通道 float Mat，单值 Scalar 合法
-            Core.subtract(aCh, Scalar(meanA.`val`[0]), aCh)
-            Core.subtract(bCh, Scalar(meanB.`val`[0]), bCh)
+            val meanA = Core.mean(aCh, paperMask).`val`[0].coerceIn(-8.0, 8.0)
+            val meanB = Core.mean(bCh, paperMask).`val`[0].coerceIn(-8.0, 8.0)
+            Core.subtract(aCh, Scalar(meanA), aCh)
+            Core.subtract(bCh, Scalar(meanB), bCh)
         }
         paperMask.release()
         // 拐点式彩度压缩：C<=POST_CHROMA_T 不动，C>t 才压到 lim（t=22, lim=40）
         kneeCompressChroma(aCh, bCh, POST_CHROMA_T, POST_CHROMA_LIMIT)
 
-        // ---- 封面轻引导（可选）----
-        // 只做「轻微」调整：权重 0.15（原 0.35 太重），饱和度系数限制在 0.92~1.08。
-        // 黑/白封面在 Dart 侧已判为无效（不传 palette），此时完全由模型自己判断颜色。
+        // ---- 封面轻引导（可选，修复统计口径：仅在有色像素上算均值，且放在暗部/白纸门控之前）----
         if (palette != null) {
-            val aMean = Core.mean(aCh).`val`[0]
-            val bMean = Core.mean(bCh).`val`[0]
-            val da = palette.a - aMean
-            val db = palette.b - bMean
+            val a2 = Mat(); val b2 = Mat(); val c2 = Mat(); val chromaMask = Mat()
+            Core.multiply(aCh, aCh, a2)
+            Core.multiply(bCh, bCh, b2)
+            Core.add(a2, b2, c2)
+            Core.compare(c2, Scalar(64.0), chromaMask, Core.CMP_GT) // C > 8
+            a2.release(); b2.release(); c2.release()
+            val cCount = Core.countNonZero(chromaMask)
+            val aMean = if (cCount > 100) Core.mean(aCh, chromaMask).`val`[0] else Core.mean(aCh).`val`[0]
+            val bMean = if (cCount > 100) Core.mean(bCh, chromaMask).`val`[0] else Core.mean(bCh).`val`[0]
+            chromaMask.release()
+            val da = (palette.a - aMean).coerceIn(-12.0, 12.0)
+            val db = (palette.b - bMean).coerceIn(-12.0, 12.0)
             val pull = 0.15
-            Core.add(aCh, Scalar((da * pull).toDouble(), 0.0), aCh)
-            Core.add(bCh, Scalar((db * pull).toDouble(), 0.0), bCh)
-            val satFactor = (palette.sat / 24.0).coerceIn(0.92, 1.08).toFloat()
-            Core.multiply(aCh, Scalar(satFactor.toDouble()), aCh)
-            Core.multiply(bCh, Scalar(satFactor.toDouble()), bCh)
+            Core.add(aCh, Scalar(da * pull), aCh)
+            Core.add(bCh, Scalar(db * pull), bCh)
+            val satFactor = (palette.sat / 24.0).coerceIn(0.92, 1.08)
+            Core.multiply(aCh, Scalar(satFactor), aCh)
+            Core.multiply(bCh, Scalar(satFactor), bCh)
         }
+        // 最后执行暗部 + 白纸双门控：确保黑发/黑墨中性黑、白纸/对话框 100% 纯白
+        val finalGate = Mat()
+        Core.multiply(kCh, keepPaper, finalGate)
+        Core.multiply(aCh, finalGate, aCh)
+        Core.multiply(bCh, finalGate, bCh)
+        finalGate.release(); kCh.release(); keepPaper.release()
         val postLabOut = Mat()
         Core.merge(planesLab, postLabOut)
         lCh.release(); aCh.release(); bCh.release()
@@ -597,6 +734,641 @@ class ColorizeEngine {
         val outBitmap = ImageUtils.bgrMatToBitmap(outBgrU8)
         outBgrU8.release()
         return outBitmap
+    }
+
+    // ----------------------------------------------------------------
+    // MLC-v6（sharky172/manga-light-colorizer 2026，FastViT-SA36 + UNet V6）
+    //   input:
+    //     L_bw           [1, 1, H, W]    float32 in [-1, 1]（保持原宽高比，长边 384/512/640，32 倍数）
+    //     sam_level0     [1, 256, 64, 64] float32 zeros
+    //     sam_level1     [1, 256, 32, 32] float32 zeros
+    //     wd14_embedding [1, 1024]        float32 zeros
+    //   output:
+    //     rgb_pred       [1, 3, H, W]    float32 in [-1, 1] -> (x+1)*0.5
+    //
+    // 合成策略（v8 高频墨线正片叠底 + 封面三阶画风 DNA + 肤色三阶色卡对号入座）：
+    //   - 彻底不拿原图黑白 L 覆盖低频彩图（防止漂白裸腿/裸手、把蓝天砸黑、把客厅漂白刺眼）
+    //   - 先在低分预测图上做三阶封面画风 + 肤色三阶色卡 + 用户滑块调色（~15ms，且命中缓存跳过 ONNX）
+    //   - 再全分辨率做高频墨线正片叠底，100% 保持高清锐利墨线、台词汉字与纯白对话框
+    // ----------------------------------------------------------------
+    private fun colorizeMlcV6(
+        inputBitmap: Bitmap,
+        session: OrtSession,
+        modelPath: String,
+        params: ColorizeParams,
+    ): Bitmap {
+        val originalBgr = ImageUtils.bitmapToBgrMat(inputBitmap)
+        val h = originalBgr.height()
+        val w = originalBgr.width()
+        val grayU8 = Mat()
+        Imgproc.cvtColor(originalBgr, grayU8, Imgproc.COLOR_BGR2GRAY)
+        originalBgr.release()
+
+        val longSide = params.longSide.coerceIn(320, 768)
+        val cacheKey = params.pageKey?.let { "$it|$modelPath|mlc_v6|$longSide" }
+
+        val rawPred: RawPred = (if (cacheKey != null) synchronized(rawPredCache) { rawPredCache[cacheKey] } else null)
+            ?: run {
+                val rgbLowF = if (h > w * 2.2) {
+                    // 超长条漫：按 1.5*w 纵向分块推理再线性融合接缝，避免把宽度压成 96px 糊掉
+                    inferMlcV6TallStrip(grayU8, session, longSide)
+                } else {
+                    val scale = longSide.toDouble() / maxOf(w, h).toDouble()
+                    val ch = maxOf(64, ((h * scale / 32.0).roundToInt()) * 32)
+                    val cw = maxOf(64, ((w * scale / 32.0).roundToInt()) * 32)
+                    val resized = Mat()
+                    Imgproc.resize(grayU8, resized, Size(cw.toDouble(), ch.toDouble()), 0.0, 0.0, Imgproc.INTER_AREA)
+                    val outF = inferMlcV6Single(resized, session)
+                    resized.release()
+                    outF
+                }
+                val pred = floatMatToRawPred(rgbLowF)
+                rgbLowF.release()
+                if (cacheKey != null) {
+                    synchronized(rawPredCache) { rawPredCache[cacheKey] = pred }
+                }
+                pred
+            }
+
+        val rgbLowF = rawPredToFloatMat(rawPred)
+        val grayLowU8 = Mat()
+        Imgproc.resize(grayU8, grayLowU8, Size(rawPred.w.toDouble(), rawPred.h.toDouble()), 0.0, 0.0, Imgproc.INTER_AREA)
+
+        // Step 1 (~15ms): 在低分图上执行封面三阶画风 DNA + 肤色三阶色卡 + 用户调色滑块
+        applyThreeToneStyleLowRes(rgbLowF, grayLowU8, params)
+        grayLowU8.release()
+
+        // Step 2 (~40ms, 分条带低峰值内存): 全分辨率高频墨线正片叠底 + 对话框纯白保护
+        val outBgrU8 = compositeHfMultiply(grayU8, rgbLowF, params)
+        rgbLowF.release()
+        grayU8.release()
+
+        val outBitmap = ImageUtils.bgrMatToBitmap(outBgrU8)
+        outBgrU8.release()
+        return outBitmap
+    }
+
+    private fun inferMlcV6Single(grayResizedU8: Mat, session: OrtSession): Mat {
+        val ch = grayResizedU8.height()
+        val cw = grayResizedU8.width()
+        val n = ch * cw
+        val u8 = ByteArray(n)
+        grayResizedU8.get(0, 0, u8)
+        val lBuf = FloatBuffer.allocate(n)
+        for (i in 0 until n) {
+            val v = (u8[i].toInt() and 0xFF) / 127.5f - 1.0f
+            lBuf.put(v)
+        }
+        lBuf.rewind()
+
+        val tL = OnnxTensor.createTensor(env, lBuf, longArrayOf(1L, 1L, ch.toLong(), cw.toLong()))
+        val tSam0 = OnnxTensor.createTensor(
+            env, FloatBuffer.allocate(256 * 64 * 64), longArrayOf(1L, 256L, 64L, 64L)
+        )
+        val tSam1 = OnnxTensor.createTensor(
+            env, FloatBuffer.allocate(256 * 32 * 32), longArrayOf(1L, 256L, 32L, 32L)
+        )
+        val tWd14 = OnnxTensor.createTensor(
+            env, FloatBuffer.allocate(1024), longArrayOf(1L, 1024L)
+        )
+        val inputs = HashMap<String, OnnxTensor>(4)
+        inputs["L_bw"] = tL
+        inputs["sam_level0"] = tSam0
+        inputs["sam_level1"] = tSam1
+        inputs["wd14_embedding"] = tWd14
+
+        val results = session.run(inputs)
+        val outBuf = (results.get(0) as OnnxTensor).floatBuffer
+        val outRgb = ImageUtils.nchwToHwcMat(outBuf, 3, ch, cw) // [-1, 1]
+        tL.close(); tSam0.close(); tSam1.close(); tWd14.close()
+        results.close()
+
+        // [-1, 1] -> [0, 1]
+        Core.add(outRgb, Scalar(1.0, 1.0, 1.0), outRgb)
+        Core.multiply(outRgb, Scalar(0.5, 0.5, 0.5), outRgb)
+        Core.min(outRgb, Scalar(1.0, 1.0, 1.0), outRgb)
+        Core.max(outRgb, Scalar(0.0, 0.0, 0.0), outRgb)
+        return outRgb
+    }
+
+    private fun inferMlcV6TallStrip(grayU8: Mat, session: OrtSession, longSide: Int): Mat {
+        val h = grayU8.height()
+        val w = grayU8.width()
+        val cw = maxOf(128, ((minOf(longSide, 384) / 32.0).roundToInt()) * 32)
+        val chTotal = maxOf(64, (h.toDouble() * cw / w).roundToInt())
+        val accum = FloatArray(chTotal * cw * 3)
+        val weight = FloatArray(chTotal)
+
+        val tileHOrig = maxOf(w, (w * 1.5).roundToInt())
+        val overlapOrig = maxOf(32, (tileHOrig * 0.18).roundToInt())
+        val stepOrig = maxOf(64, tileHOrig - overlapOrig)
+        var y0 = 0
+        while (y0 < h) {
+            val y1 = minOf(h, y0 + tileHOrig)
+            val subH = y1 - y0
+            val roi = Mat(grayU8, Rect(0, y0, w, subH))
+            val th = maxOf(64, ((subH.toDouble() * cw / w / 32.0).roundToInt()) * 32)
+            val resized = Mat()
+            Imgproc.resize(roi, resized, Size(cw.toDouble(), th.toDouble()), 0.0, 0.0, Imgproc.INTER_AREA)
+            roi.release()
+            val tileRgb = inferMlcV6Single(resized, session)
+            resized.release()
+
+            val dstY0 = (y0.toDouble() * chTotal / h).roundToInt().coerceIn(0, chTotal - 1)
+            val dstY1 = (y1.toDouble() * chTotal / h).roundToInt().coerceIn(dstY0 + 1, chTotal)
+            val dstH = dstY1 - dstY0
+            val tileScaled = Mat()
+            Imgproc.resize(tileRgb, tileScaled, Size(cw.toDouble(), dstH.toDouble()), 0.0, 0.0, Imgproc.INTER_LINEAR)
+            tileRgb.release()
+
+            val buf = FloatArray(dstH * cw * 3)
+            tileScaled.get(0, 0, buf)
+            tileScaled.release()
+
+            val fadeRows = maxOf(1, (overlapOrig.toDouble() * chTotal / h).roundToInt())
+            for (r in 0 until dstH) {
+                var wRow = 1.0f
+                if (y0 > 0 && r < fadeRows) wRow = minOf(wRow, (r + 1).toFloat() / fadeRows)
+                if (y1 < h && r >= dstH - fadeRows) wRow = minOf(wRow, (dstH - r).toFloat() / fadeRows)
+                val gy = dstY0 + r
+                weight[gy] += wRow
+                val srcBase = r * cw * 3
+                val dstBase = gy * cw * 3
+                for (k in 0 until cw * 3) {
+                    accum[dstBase + k] += buf[srcBase + k] * wRow
+                }
+            }
+            if (y1 >= h) break
+            y0 += stepOrig
+        }
+        for (gy in 0 until chTotal) {
+            val inv = if (weight[gy] > 1e-5f) 1.0f / weight[gy] else 1.0f
+            val base = gy * cw * 3
+            for (k in 0 until cw * 3) {
+                accum[base + k] = (accum[base + k] * inv).coerceIn(0.0f, 1.0f)
+            }
+        }
+        val out = Mat(chTotal, cw, CvType.CV_32FC3)
+        out.put(0, 0, accum)
+        return out
+    }
+
+    // ----------------------------------------------------------------
+    // ColorUNet-Manga-61M（PianoNic 2026，ConvNeXt-Tiny U-Net，63MB FP16）
+    //   inputs: gray [1, 1, H, W] float32 [0,1], small [1, 1, h, w] float32 [0,1]
+    //   output: rgb  [1, 3, H, W] float32 [0,1]
+    // ----------------------------------------------------------------
+    private fun colorizeColorUnet(
+        inputBitmap: Bitmap,
+        session: OrtSession,
+        modelPath: String,
+        params: ColorizeParams,
+    ): Bitmap {
+        val originalBgr = ImageUtils.bitmapToBgrMat(inputBitmap)
+        val h = originalBgr.height()
+        val w = originalBgr.width()
+        val grayU8 = Mat()
+        Imgproc.cvtColor(originalBgr, grayU8, Imgproc.COLOR_BGR2GRAY)
+        originalBgr.release()
+
+        val longSide = params.longSide.coerceIn(320, 768)
+        val cacheKey = params.pageKey?.let { "$it|$modelPath|colorunet|$longSide" }
+        val cached = if (cacheKey != null) synchronized(rawPredCache) { rawPredCache[cacheKey] } else null
+
+        val rawPred: RawPred = cached ?: run {
+            // ColorUNet 的 gray 通道在图内做引导上采样：限制图内最大边 1280 控内存与耗时，
+            // 最终靠 HF-Multiply 还原原图全分辨率墨线，效果清晰且 1~1.5s 出图。
+            val maxGraySide = 1280
+            val gScale = if (maxOf(w, h) > maxGraySide) maxGraySide.toDouble() / maxOf(w, h) else 1.0
+            val gw = maxOf(64, (w * gScale).roundToInt())
+            val gh = maxOf(64, (h * gScale).roundToInt())
+            val grayInU8 = if (gw != w || gh != h) {
+                Mat().also { Imgproc.resize(grayU8, it, Size(gw.toDouble(), gh.toDouble()), 0.0, 0.0, Imgproc.INTER_AREA) }
+            } else {
+                grayU8.clone()
+            }
+
+            val sScale = longSide.toDouble() / maxOf(w, h).toDouble()
+            val sh = maxOf(64, ((h * sScale / 32.0).roundToInt()) * 32)
+            val sw = maxOf(64, ((w * sScale / 32.0).roundToInt()) * 32)
+            val smallU8 = Mat()
+            Imgproc.resize(grayU8, smallU8, Size(sw.toDouble(), sh.toDouble()), 0.0, 0.0, Imgproc.INTER_AREA)
+
+            val gBytes = ByteArray(gw * gh)
+            grayInU8.get(0, 0, gBytes)
+            grayInU8.release()
+            val gBuf = FloatBuffer.allocate(gw * gh)
+            for (i in gBytes.indices) gBuf.put((gBytes[i].toInt() and 0xFF) / 255.0f)
+            gBuf.rewind()
+
+            val sBytes = ByteArray(sw * sh)
+            smallU8.get(0, 0, sBytes)
+            smallU8.release()
+            val sBuf = FloatBuffer.allocate(sw * sh)
+            for (i in sBytes.indices) sBuf.put((sBytes[i].toInt() and 0xFF) / 255.0f)
+            sBuf.rewind()
+
+            val tGray = OnnxTensor.createTensor(env, gBuf, longArrayOf(1L, 1L, gh.toLong(), gw.toLong()))
+            val tSmall = OnnxTensor.createTensor(env, sBuf, longArrayOf(1L, 1L, sh.toLong(), sw.toLong()))
+            val inputs = HashMap<String, OnnxTensor>(2)
+            inputs["gray"] = tGray
+            inputs["small"] = tSmall
+            val results = session.run(inputs)
+            val outBuf = (results.get(0) as OnnxTensor).floatBuffer
+            val outRgb = ImageUtils.nchwToHwcMat(outBuf, 3, gh, gw)
+            tGray.close(); tSmall.close(); results.close()
+            Core.min(outRgb, Scalar(1.0, 1.0, 1.0), outRgb)
+            Core.max(outRgb, Scalar(0.0, 0.0, 0.0), outRgb)
+
+            // 缓存一份低分预测图用于后续实时调色；首帧直接返回高分图若无自定义调色
+            val lowCache = Mat()
+            Imgproc.resize(outRgb, lowCache, Size(sw.toDouble(), sh.toDouble()), 0.0, 0.0, Imgproc.INTER_AREA)
+            val pred = floatMatToRawPred(lowCache)
+            lowCache.release()
+            outRgb.release()
+            if (cacheKey != null) {
+                synchronized(rawPredCache) { rawPredCache[cacheKey] = pred }
+            }
+            pred
+        }
+
+        val rgbLowF = rawPredToFloatMat(rawPred)
+        val grayLowU8 = Mat()
+        Imgproc.resize(grayU8, grayLowU8, Size(rawPred.w.toDouble(), rawPred.h.toDouble()), 0.0, 0.0, Imgproc.INTER_AREA)
+
+        applyThreeToneStyleLowRes(rgbLowF, grayLowU8, params)
+        grayLowU8.release()
+
+        val outBgrU8 = compositeHfMultiply(grayU8, rgbLowF, params)
+        rgbLowF.release()
+        grayU8.release()
+
+        val outBitmap = ImageUtils.bgrMatToBitmap(outBgrU8)
+        outBgrU8.release()
+        return outBitmap
+    }
+
+    private fun floatMatToRawPred(rgbF: Mat): RawPred {
+        val u8Mat = Mat()
+        rgbF.convertTo(u8Mat, CvType.CV_8UC3, 255.0)
+        val h = u8Mat.height()
+        val w = u8Mat.width()
+        val bytes = ByteArray(h * w * 3)
+        u8Mat.get(0, 0, bytes)
+        u8Mat.release()
+        return RawPred(bytes, w, h)
+    }
+
+    private fun rawPredToFloatMat(pred: RawPred): Mat {
+        val u8Mat = Mat(pred.h, pred.w, CvType.CV_8UC3)
+        u8Mat.put(0, 0, pred.rgbU8)
+        val f = Mat()
+        u8Mat.convertTo(f, CvType.CV_32FC3, 1.0 / 255.0)
+        u8Mat.release()
+        return f
+    }
+
+    /**
+     * 在低分预测图（~180k 像素，耗时仅 ~15ms）上执行：
+     *   1) 封面/预设三阶画风 DNA（明度 P15/P50/P85 曲线 + 亮/灰/暗三阶色相与彩度迁移）
+     *   2) 肤色三阶色卡「对号入座」（亮/灰/暗三档肤色平滑重映射，不误伤衣服与背景）
+     *   3) 用户单本微调滑块（暗部变浅 toneLift / 饱和度 saturation / 色温 warmth）
+     * 全程保护白对话框（原图白 + 模型也判白）与纯黑墨线。
+     */
+    private fun applyThreeToneStyleLowRes(
+        rgbLowF: Mat,
+        grayLowU8: Mat,
+        params: ColorizeParams,
+    ) {
+        val h = rgbLowF.height()
+        val w = rgbLowF.width()
+        val n = h * w
+
+        val labMat = Mat()
+        Imgproc.cvtColor(rgbLowF, labMat, Imgproc.COLOR_RGB2Lab)
+        val lab = FloatArray(n * 3)
+        labMat.get(0, 0, lab)
+        val gBytes = ByteArray(n)
+        grayLowU8.get(0, 0, gBytes)
+
+        val lArr = FloatArray(n)
+        val aArr = FloatArray(n)
+        val bArr = FloatArray(n)
+        val cArr = FloatArray(n)
+        val gArr = FloatArray(n)
+        val wActive = FloatArray(n)
+
+        var validCount = 0
+        for (i in 0 until n) {
+            val l = lab[i * 3]
+            val a = lab[i * 3 + 1]
+            val b = lab[i * 3 + 2]
+            val c = sqrt(a * a + b * b)
+            val g = (gBytes[i].toInt() and 0xFF) / 255.0f
+            lArr[i] = l; aArr[i] = a; bArr[i] = b; cArr[i] = c; gArr[i] = g
+
+            val wPaper = clamp01((g - 0.93f) / 0.05f) *
+                clamp01((l - 86.0f) / 7.0f) *
+                clamp01((8.0f - c) / 4.0f)
+            val wInk = clamp01((l - 6.0f) / 14.0f)
+            val wa = (1.0f - wPaper) * wInk
+            wActive[i] = wa
+            if (wa > 0.5f && l > 10.0f) validCount++
+        }
+
+        val strength = params.styleStrength.coerceIn(0.0f, 1.0f)
+        val style = params.coverStyle
+        val skin = params.skinCard
+
+        // ---- 1) 封面/预设三阶画风迁移 ----
+        if (style != null && style.size >= 13 && strength > 0.01f && validCount > 150) {
+            val vL = FloatArray(validCount)
+            val vC = FloatArray(validCount)
+            val shdA = ArrayList<Float>(); val shdB = ArrayList<Float>()
+            val midA = ArrayList<Float>(); val midB = ArrayList<Float>()
+            val hiA = ArrayList<Float>(); val hiB = ArrayList<Float>()
+            var idx = 0
+            for (i in 0 until n) {
+                if (wActive[i] > 0.5f && lArr[i] > 10.0f) {
+                    val l = lArr[i]
+                    vL[idx] = l
+                    vC[idx] = cArr[i]
+                    idx++
+                    if (idx % 2 == 0) { // 隔点采样算中位数，极快且稳定
+                        when {
+                            l < 42.0f -> { shdA.add(aArr[i]); shdB.add(bArr[i]) }
+                            l < 72.0f -> { midA.add(aArr[i]); midB.add(bArr[i]) }
+                            else -> { hiA.add(aArr[i]); hiB.add(bArr[i]) }
+                        }
+                    }
+                }
+            }
+            vL.sort()
+            vC.sort()
+            val srcP15 = sortedPercentile(vL, 0.15f)
+            val srcP50 = sortedPercentile(vL, 0.50f)
+            val srcP85 = sortedPercentile(vL, 0.85f)
+            val srcC65 = maxOf(8.0f, sortedPercentile(vC, 0.65f))
+
+            val tgtP15 = (srcP15 + strength * (style[0] - srcP15).coerceIn(-18.0f, 22.0f)).coerceIn(4.0f, 60.0f)
+            val tgtP50 = maxOf(tgtP15 + 4.0f, (srcP50 + strength * (style[1] - srcP50).coerceIn(-16.0f, 20.0f)).coerceIn(25.0f, 82.0f))
+            val tgtP85 = maxOf(tgtP50 + 4.0f, (srcP85 + strength * (style[2] - srcP85).coerceIn(-12.0f, 14.0f)).coerceIn(55.0f, 95.0f))
+            val x1 = maxOf(5.0f, srcP15)
+            val x2 = maxOf(x1 + 5.0f, srcP50)
+            val x3 = maxOf(x2 + 5.0f, srcP85)
+
+            val allA = listMedian(midA, 0.0f)
+            val allB = listMedian(midB, 0.0f)
+            val szShdA = listMedian(shdA, allA); val szShdB = listMedian(shdB, allB)
+            val szMidA = listMedian(midA, allA); val szMidB = listMedian(midB, allB)
+            val szHiA = listMedian(hiA, allA); val szHiB = listMedian(hiB, allB)
+
+            val dShdA = (style[4] - szShdA).coerceIn(-14.0f, 14.0f)
+            val dShdB = (style[5] - szShdB).coerceIn(-18.0f, 18.0f)
+            val dMidA = (style[7] - szMidA).coerceIn(-10.0f, 10.0f)
+            val dMidB = (style[8] - szMidB).coerceIn(-12.0f, 12.0f)
+            val dHiA = (style[10] - szHiA).coerceIn(-10.0f, 10.0f)
+            val dHiB = (style[11] - szHiB).coerceIn(-12.0f, 12.0f)
+
+            val satRatio = (style[3] / srcC65).coerceIn(0.55f, 1.30f)
+            val satScale = 1.0f + strength * (satRatio - 1.0f)
+            val shiftK = strength * 0.55f
+
+            for (i in 0 until n) {
+                val wa = wActive[i]
+                if (wa <= 1e-4f) continue
+                val l = lArr[i]
+                val lMap = interp5(l, x1, x2, x3, tgtP15, tgtP50, tgtP85)
+                val wShd = clamp01((52.0f - l) / 22.0f)
+                val wHi = clamp01((l - 62.0f) / 22.0f)
+                val wMid = clamp01(1.0f - wShd - wHi)
+                val da = (wShd * dShdA + wMid * dMidA + wHi * dHiA) * shiftK
+                val db = (wShd * dShdB + wMid * dMidB + wHi * dHiB) * shiftK
+
+                lArr[i] = l + (lMap - l) * wa
+                val sEff = 1.0f + (satScale - 1.0f) * wa
+                aArr[i] = aArr[i] * sEff + da * wa
+                bArr[i] = bArr[i] * sEff + db * wa
+            }
+        }
+
+        // ---- 2) 肤色三阶色卡「对号入座」（亮部/灰部/暗部三档肤色平滑重映射） ----
+        if (skin != null && skin.size >= 9 && strength > 0.01f) {
+            val wSkin = FloatArray(n)
+            val skinLs = ArrayList<Float>(n / 8)
+            for (i in 0 until n) {
+                val a0 = lab[i * 3 + 1]
+                val b0 = lab[i * 3 + 2]
+                if (a0 <= 1.0f || b0 <= 2.5f) continue
+                val l0 = lab[i * 3]
+                val c0 = cArr[i]
+                val hue = (atan2(b0.toDouble(), a0.toDouble()) * 57.2957795).toFloat()
+                val dh = (hue - 46.0f) / 18.0f
+                val wHue = exp(-0.5f * dh * dh)
+                val wC = clamp01((c0 - 5.0f) / 6.0f) * clamp01((45.0f - c0) / 10.0f)
+                val wLs = clamp01((l0 - 35.0f) / 12.0f) * clamp01((94.0f - l0) / 6.0f)
+                val ws = wHue * wC * wLs * wActive[i]
+                wSkin[i] = ws
+                if (ws > 0.35f) skinLs.add(l0)
+            }
+            if (skinLs.size > 60) {
+                skinLs.sort()
+                val p20 = skinLs[(skinLs.size * 0.20f).toInt().coerceIn(0, skinLs.lastIndex)]
+                val p85 = skinLs[(skinLs.size * 0.85f).toInt().coerceIn(0, skinLs.lastIndex)]
+                val span = maxOf(8.0f, p85 - p20)
+                val skinStrength = strength * 0.65f
+                for (i in 0 until n) {
+                    val ws = wSkin[i]
+                    if (ws <= 0.01f) continue
+                    val t = clamp01((lab[i * 3] - p20) / span)
+                    val w0 = clamp01(1.0f - 2.0f * t)
+                    val w2 = clamp01(2.0f * t - 1.0f)
+                    val w1 = 1.0f - w0 - w2
+                    val tgtL = w0 * skin[0] + w1 * skin[3] + w2 * skin[6]
+                    val tgtA = w0 * skin[1] + w1 * skin[4] + w2 * skin[7]
+                    val tgtB = w0 * skin[2] + w1 * skin[5] + w2 * skin[8]
+                    val k = ws * skinStrength
+                    lArr[i] = lArr[i] * (1.0f - k * 0.45f) + tgtL * (k * 0.45f)
+                    aArr[i] = aArr[i] * (1.0f - k) + tgtA * k
+                    bArr[i] = bArr[i] * (1.0f - k) + tgtB * k
+                }
+            }
+        }
+
+        // ---- 3) 用户单本微调滑块（暗部变浅 + 饱和度 + 色温） ----
+        val toneLift = params.toneLift.coerceIn(-0.25f, 0.70f)
+        val sat = (params.saturation * params.intensity).coerceIn(0.25f, 1.50f)
+        val warmth = params.warmth.coerceIn(-18.0f, 18.0f)
+        for (i in 0 until n) {
+            var l = lArr[i]
+            var a = aArr[i]
+            var b = bArr[i]
+            val wa = wActive[i]
+            if (kotlin.math.abs(toneLift) > 0.005f) {
+                val wDark = clamp01((l - 10.0f) / 16.0f) * clamp01((74.0f - l) / 24.0f)
+                l = (l + toneLift * 24.0f * wDark * wa).coerceIn(0.0f, 100.0f)
+            }
+            if (kotlin.math.abs(sat - 1.0f) > 0.005f) {
+                val sEff = 1.0f + (sat - 1.0f) * wa
+                a *= sEff
+                b *= sEff
+            }
+            if (kotlin.math.abs(warmth) > 0.01f) {
+                val cNow = sqrt(a * a + b * b)
+                val cwMask = clamp01((cNow - 2.0f) / 8.0f) * wa
+                b += warmth * cwMask
+                a += (warmth * 0.25f) * cwMask
+            }
+            lab[i * 3] = l.coerceIn(0.0f, 100.0f)
+            lab[i * 3 + 1] = a
+            lab[i * 3 + 2] = b
+        }
+
+        labMat.put(0, 0, lab)
+        Imgproc.cvtColor(labMat, rgbLowF, Imgproc.COLOR_Lab2RGB)
+        labMat.release()
+        Core.min(rgbLowF, Scalar(1.0, 1.0, 1.0), rgbLowF)
+        Core.max(rgbLowF, Scalar(0.0, 0.0, 0.0), rgbLowF)
+    }
+
+    /**
+     * 高频墨线正片叠底（v8 核心，分条带 256 行处理控内存）：
+     *   - 完整保留模型画出的低频光影与色彩（裸腿、短裤、蓝天、和室暖光丝毫不漂白）
+     *   - 只对高频墨线/汉字/发丝做正片叠底，全分辨率锐利清晰
+     *   - 对话框纯白保护仅作用于「原图白 且 模型也判白」的区域，绝不误伤皮肤
+     */
+    private fun compositeHfMultiply(
+        grayU8: Mat,
+        styledRgbLowF: Mat,
+        params: ColorizeParams,
+    ): Mat {
+        val h = grayU8.height()
+        val w = grayU8.width()
+        val cw = styledRgbLowF.width()
+        val ch = styledRgbLowF.height()
+
+        val predUp = Mat()
+        Imgproc.resize(styledRgbLowF, predUp, Size(w.toDouble(), h.toDouble()), 0.0, 0.0, Imgproc.INTER_CUBIC)
+        Core.min(predUp, Scalar(1.0, 1.0, 1.0), predUp)
+        Core.max(predUp, Scalar(0.0, 0.0, 0.0), predUp)
+
+        val grayLow = Mat()
+        Imgproc.resize(grayU8, grayLow, Size(cw.toDouble(), ch.toDouble()), 0.0, 0.0, Imgproc.INTER_AREA)
+        val lowUp = Mat()
+        Imgproc.resize(grayLow, lowUp, Size(w.toDouble(), h.toDouble()), 0.0, 0.0, Imgproc.INTER_LINEAR)
+        grayLow.release()
+
+        val outBgrU8 = Mat(h, w, CvType.CV_8UC3)
+        val inkMult = params.inkMultiply.coerceIn(0.0f, 1.0f)
+        val stripRows = 256
+
+        val gStrip = ByteArray(stripRows * w)
+        val lowStrip = ByteArray(stripRows * w)
+        val predStrip = FloatArray(stripRows * w * 3)
+        val outStrip = ByteArray(stripRows * w * 3)
+
+        var y = 0
+        while (y < h) {
+            val rows = minOf(stripRows, h - y)
+            val count = rows * w
+            val gBuf = if (rows == stripRows) gStrip else ByteArray(count)
+            val lBuf = if (rows == stripRows) lowStrip else ByteArray(count)
+            val pBuf = if (rows == stripRows) predStrip else FloatArray(count * 3)
+            val oBuf = if (rows == stripRows) outStrip else ByteArray(count * 3)
+            val gRoi = grayU8.submat(y, y + rows, 0, w)
+            val lRoi = lowUp.submat(y, y + rows, 0, w)
+            val pRoi = predUp.submat(y, y + rows, 0, w)
+            gRoi.get(0, 0, gBuf)
+            lRoi.get(0, 0, lBuf)
+            pRoi.get(0, 0, pBuf)
+            gRoi.release(); lRoi.release(); pRoi.release()
+
+            for (i in 0 until count) {
+                val g = (gBuf[i].toInt() and 0xFF) / 255.0f
+                val low = (lBuf[i].toInt() and 0xFF) / 255.0f
+                val base = i * 3
+                var r = pBuf[base]
+                var gr = pBuf[base + 1]
+                var bl = pBuf[base + 2]
+
+                // 高频比值：平坦区(裸腿/短裤/蓝天) ratio≈1 不动；细墨线/汉字 dark<<1 正片叠底压黑
+                val rawRatio = (g + 0.04f) / (low + 0.04f)
+                val hf = if (rawRatio < 1.0f) {
+                    1.0f - inkMult * (1.0f - rawRatio)
+                } else {
+                    val lift = minOf(rawRatio, 1.35f) - 1.0f
+                    1.0f + inkMult * 0.65f * lift
+                }
+                r = (r * hf).coerceIn(0.0f, 1.0f)
+                gr = (gr * hf).coerceIn(0.0f, 1.0f)
+                bl = (bl * hf).coerceIn(0.0f, 1.0f)
+
+                // 仅保护高局部对比度的细黑线条/台词黑字（大块涂黑天空 low < 0.15 不动，保住蓝天！）
+                if (g < 0.12f && low > 0.18f) {
+                    val inkW = clamp01((0.12f - g) / 0.12f) * clamp01((low - 0.15f) / 0.20f) * inkMult
+                    val inv = 1.0f - inkW
+                    r = r * inv + g * inkW
+                    gr = gr * inv + g * inkW
+                    bl = bl * inv + g * inkW
+                }
+
+                // 对话框/页边纯白清洗：仅当原图极白(g>0.94) 且模型自身也预测为近白无彩(min>0.85, max-min<0.07)
+                if (g > 0.94f) {
+                    val cMax = maxOf(r, maxOf(gr, bl))
+                    val cMin = minOf(r, minOf(gr, bl))
+                    val spread = cMax - cMin
+                    if (cMin > 0.84f && spread < 0.075f) {
+                        val wb = clamp01((g - 0.93f) / 0.05f) *
+                            clamp01((cMin - 0.84f) / 0.08f) *
+                            clamp01((0.075f - spread) / 0.045f)
+                        val inv = 1.0f - wb
+                        r = r * inv + 1.0f * wb
+                        gr = gr * inv + 1.0f * wb
+                        bl = bl * inv + 1.0f * wb
+                    }
+                }
+
+                // RGB -> BGR uint8
+                oBuf[base] = (bl * 255.0f + 0.5f).toInt().coerceIn(0, 255).toByte()
+                oBuf[base + 1] = (gr * 255.0f + 0.5f).toInt().coerceIn(0, 255).toByte()
+                oBuf[base + 2] = (r * 255.0f + 0.5f).toInt().coerceIn(0, 255).toByte()
+            }
+
+            val oRoi = outBgrU8.submat(y, y + rows, 0, w)
+            oRoi.put(0, 0, oBuf)
+            oRoi.release()
+            y += rows
+        }
+
+        predUp.release()
+        lowUp.release()
+        return outBgrU8
+    }
+
+    private fun clamp01(v: Float): Float = if (v < 0.0f) 0.0f else if (v > 1.0f) 1.0f else v
+
+    private fun sortedPercentile(sorted: FloatArray, q: Float): Float {
+        if (sorted.isEmpty()) return 50.0f
+        val idx = (q * (sorted.size - 1)).toInt().coerceIn(0, sorted.lastIndex)
+        return sorted[idx]
+    }
+
+    private fun listMedian(list: ArrayList<Float>, fallback: Float): Float {
+        if (list.size < 16) return fallback
+        list.sort()
+        return list[list.size / 2]
+    }
+
+    private fun interp5(
+        x: Float, x1: Float, x2: Float, x3: Float,
+        y1: Float, y2: Float, y3: Float,
+    ): Float = when {
+        x <= 0.0f -> 0.0f
+        x < x1 -> y1 * (x / x1)
+        x < x2 -> y1 + (y2 - y1) * ((x - x1) / (x2 - x1))
+        x < x3 -> y2 + (y3 - y2) * ((x - x2) / (x3 - x2))
+        x < 100.0f -> y3 + (100.0f - y3) * ((x - x3) / maxOf(1.0f, 100.0f - x3))
+        else -> 100.0f
     }
 
     /**
@@ -1089,26 +1861,31 @@ class ColorizeEngine {
         return info
     }
 
-    /// 丢弃已缓存的 ONNX 会话（仅关闭 session，不释放 env）。
-    /// 模型切换/导入/删除后调用，使下次推理按当前路径重新加载。
+    /// 丢弃已缓存的 ONNX 会话（仅关闭 session，不释放 env），同时清理原始低分预测缓存。
     fun resetSession() {
         modelManager.close()
+        clearRawCache()
     }
 
     /**
      * 探测外部 .onnx 应使用的推理类型：读取输入/输出张量签名。
-     *  - 输入通道 5 → "manga"（漫画模型 [1,5,H,W]）
+     *  - 输入含 "L_bw"（或 4 输入 1 通道）→ "mlc_v6"（2026 Manga Light Colorizer V6）
+     *  - 输入含 "gray" 和 "small" → "colorunet"（2026 ColorUNet-Manga-61M）
+     *  - 输入通道 5 → "manga"（旧漫画模型 [1,5,H,W]）
      *  - 输入通道 3 且输出通道 2 → "ddcolor"（Lab ab 预测）
      *  - 输入通道 3 且输出通道 3 → "deoldify"（BGR 完整图）
-     *  - 其他（含 1 通道）→ null（调用方回退当前变体类型）
      */
     fun probeModelType(modelPath: String): String? {
-        val session = modelManager.getSession(modelPath, false)
-        val inName = session.inputNames.iterator().next()
+        val session = modelManager.getSession(modelPath, false, preferXnnpack = false)
+        val inNames = session.inputNames
+        if (inNames.contains("L_bw")) return "mlc_v6"
+        if (inNames.contains("gray") && inNames.contains("small")) return "colorunet"
+        val inName = inNames.iterator().next()
         val inInfo = session.inputInfo[inName]?.info as? ai.onnxruntime.TensorInfo
         val inShape = inInfo?.shape
         val inChannels =
             if (inShape != null && inShape.size == 4) inShape[1].toInt() else 0
+        if (inChannels == 1 && inNames.size >= 4) return "mlc_v6"
         if (inChannels == 5) return "manga"
         if (inChannels != 3) return null
         val outName = session.outputNames.iterator().next()

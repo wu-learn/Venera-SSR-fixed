@@ -49,8 +49,20 @@ class ColorizationModelManager {
   /// 当前选中的模型变体
   static const String _variantKey = 'colorization_model_variant';
 
-  /// 默认变体 id
-  static const String defaultVariantId = 'deoldify';
+  /// 默认变体 id（2026 MLC-v6：FastViT 混合架构，速度比 2020 旧版快 2~3 倍且语义远超旧版）
+  static const String defaultVariantId = 'mlc-v6';
+
+  /// 2026 Manga Light Colorizer V6（sharky172，FastViT-SA36 + UNet V6，纯标准 FP32 算子）
+  static const List<String> _mlcV6Urls = [
+    'https://hf-mirror.com/sharky172/manga-light-colorizer/resolve/main/models/v6_generator.onnx',
+    'https://huggingface.co/sharky172/manga-light-colorizer/resolve/main/models/v6_generator.onnx',
+  ];
+
+  /// 2026 ColorUNet-Manga-61M（PianoNic，ConvNeXt-Tiny U-Net，63MB 轻量 FP16，FLUX.2 蒸馏）
+  static const List<String> _colorUnetUrls = [
+    'https://hf-mirror.com/PianoNic/ColorUNet-Manga-61M/resolve/main/onnx/colorizer-fp16.onnx',
+    'https://huggingface.co/PianoNic/ColorUNet-Manga-61M/resolve/main/onnx/colorizer-fp16.onnx',
+  ];
 
   static const List<String> _defaultModelUrls = [
     'https://mirror.ghproxy.com/https://github.com/instant-high/deoldify-onnx/releases/download/deoldify-onnx/deoldify.onnx',
@@ -92,11 +104,29 @@ class ColorizationModelManager {
     'https://huggingface.co/Faridzar/manga-colorization-v2-onnx/resolve/main/manga-colorize-fp16.onnx',
   ];
 
-  /// 可选模型变体（设置页切换；不同变体对应不同原生推理管线）
+  /// 可选模型变体（设置页与阅读器调色面板切换；不同变体对应不同原生推理管线）
   static const List<ColorizationModelVariant> modelVariants = [
     ColorizationModelVariant(
+      id: 'mlc-v6',
+      label: 'MLC-v6 新模型 (182MB, 推荐·更快更准)',
+      type: 'mlc_v6',
+      fileName: 'mlc_v6_generator.onnx',
+      urls: _mlcV6Urls,
+      minSize: 120 * 1024 * 1024,
+      sizeHintMB: 182,
+    ),
+    ColorizationModelVariant(
+      id: 'colorunet-61m',
+      label: 'ColorUNet-61M 轻量新模型 (63MB, 淡雅/密网点)',
+      type: 'colorunet',
+      fileName: 'colorunet_manga_61m_fp16.onnx',
+      urls: _colorUnetUrls,
+      minSize: 40 * 1024 * 1024,
+      sizeHintMB: 63,
+    ),
+    ColorizationModelVariant(
       id: 'manga-int8',
-      label: '漫画上色 int8 (33MB, 推荐)',
+      label: '漫画上色 v2 int8 (33MB, 旧版)',
       type: 'manga',
       fileName: 'manga_colorizer_int8.onnx',
       urls: _mangaUrls,
@@ -243,15 +273,64 @@ class ColorizationModelManager {
     return _customModelType;
   }
 
-  /// 当前生效的原生推理类型（自选模型优先，否则用当前变体的类型）。
-  /// 先确保已从 prefs 载入持久化的变体选择，避免进程重启后落回默认 deoldify。
-  static Future<String> getSelectedType() async {
+  /// 当前生效的原生推理类型（支持按单本漫画覆盖变体）
+  static Future<String> getSelectedType({String? variantOverride}) async {
+    if (variantOverride != null && variantOverride.isNotEmpty) {
+      final v = variantById(variantOverride);
+      if (await isVariantDownloaded(v.id)) {
+        return v.type;
+      }
+    }
     if (await isCustomModelActive()) {
       final t = await getCustomModelType();
       if (t != null && t.isNotEmpty) return t;
     }
     await getSelectedVariant();
     return _variant.type;
+  }
+
+  /// 检查指定变体 id 是否已下载且完整
+  static Future<bool> isVariantDownloaded(String variantId) async {
+    final dir = await getApplicationSupportDirectory();
+    final v = variantById(variantId);
+    final f = File(path.join(dir.path, v.fileName));
+    return await f.exists() && await f.length() > _validModelMinSize;
+  }
+
+  /// 列出所有已下载的内置变体（供阅读器单本调色面板快速切换）
+  static Future<List<ColorizationModelVariant>> getDownloadedVariants() async {
+    final dir = await getApplicationSupportDirectory();
+    final result = <ColorizationModelVariant>[];
+    for (final v in modelVariants) {
+      final f = File(path.join(dir.path, v.fileName));
+      if (await f.exists() && await f.length() > _validModelMinSize) {
+        result.add(v);
+      }
+    }
+    return result;
+  }
+
+  /// 解析实际生效的 (modelPath, modelType, variantId)（支持单本覆盖；若覆盖变体未下载则回退全局）
+  static Future<(String, String, String)?> resolveActiveModel({
+    String? variantOverride,
+  }) async {
+    final dir = await getApplicationSupportDirectory();
+    if (variantOverride != null && variantOverride.isNotEmpty) {
+      final v = variantById(variantOverride);
+      final f = File(path.join(dir.path, v.fileName));
+      if (await f.exists() && await f.length() > _validModelMinSize) {
+        return (f.path, v.type, v.id);
+      }
+    }
+    final p = await ensureModelAvailable();
+    if (p == null) return null;
+    if (await isCustomModelActive()) {
+      final t = await getCustomModelType();
+      await getSelectedVariant();
+      return (p, (t != null && t.isNotEmpty) ? t : _variant.type, 'custom');
+    }
+    await getSelectedVariant();
+    return (p, _variant.type, _variant.id);
   }
 
   /// 回退到内置（下载）模型：删除自选模型文件，清空自选状态。
